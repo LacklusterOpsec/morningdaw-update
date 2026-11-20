@@ -875,6 +875,10 @@ def cmd_run(args: argparse.Namespace) -> int:
             return EXIT_OK
 
         log.info("update available: %s -> %s", installed["version"], release.display)
+        if args.dry_run:
+            log.info("dry run: would sign in and download %s", release.version)
+            return EXIT_UPDATED
+
         session = sign_in(state, interactive=args.interactive)
         if not state.user_id:
             raise AuthError("no user id; run `morningdaw-update login` first")
@@ -891,9 +895,6 @@ def cmd_run(args: argparse.Namespace) -> int:
         state.latest_build = build
         state.latest_version = library_label
         target = save_zip_name(library_label, build, library_filename)
-        if args.dry_run:
-            log.info("dry run: would download %s", target)
-            return EXIT_UPDATED
 
         download_installer(session, state.user_id, version_id, target)
         verify = verify_zip(target)
