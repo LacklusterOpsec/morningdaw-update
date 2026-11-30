@@ -979,9 +979,14 @@ def cmd_schedule(args: argparse.Namespace) -> int:
         print("Scheduled task removed.")
         return EXIT_OK
 
+    try:
+        hour, minute = args.time.split(":")
+    except ValueError:
+        raise UpdaterError(f"--time must be HH:MM in 24-hour form, got {args.time!r}") from None
+    if not (hour.isdigit() and minute.isdigit() and 0 <= int(hour) <= 23 and 0 <= int(minute) <= 59):
+        raise UpdaterError(f"--time must be HH:MM in 24-hour form, got {args.time!r}")
+
     _write_wrapper()
-    hour = args.time.split(":")[0]
-    minute = args.time.split(":")[1]
     script = (
         f"$action = New-ScheduledTaskAction -Execute '{RUN_WRAPPER}' "
         f"-Argument 'run --quiet' -WorkingDirectory '{Path(__file__).parent}'; "
@@ -1000,10 +1005,16 @@ def cmd_schedule(args: argparse.Namespace) -> int:
 
 
 def _write_wrapper() -> None:
+    """Write a pass-through wrapper.
+
+    The task supplies its own arguments (`run --quiet`); hardcoding them here as
+    well made every scheduled invocation fail with "unrecognized arguments".
+    """
     APP_DIR.mkdir(parents=True, exist_ok=True)
     RUN_WRAPPER.write_text(
         "@echo off\r\n"
-        f'uv run --script "{Path(__file__).resolve()}" run --quiet %*\r\n',
+        "rem Called by the MorningDAW Update scheduled task; forwards its arguments.\r\n"
+        f'uv run --script "{Path(__file__).resolve()}" %*\r\n',
         encoding="utf-8",
     )
 
