@@ -75,6 +75,35 @@ the next day. The TUI shows the pending version.
 - Nothing is installed while `MorningDaw.exe` is running.
 - Every run appends to `%LOCALAPPDATA%\morningdaw-update\logs\`.
 
+## Being told when it breaks
+
+The daily run is unattended, so a failure has to be able to reach you.
+
+A run counts as **unhealthy** when it errors, when it needs a 2FA code it cannot
+supply, when it is deferred twice in a row because MorningDAW is still running,
+or when no run has succeeded within the staleness window.
+
+An unhealthy run writes an entry to the Windows Application event log and, if a
+desktop session is logged on, raises a notification. Both name the reason, the
+installed and newest known versions, and today's log file under
+`%LOCALAPPDATA%\morningdaw-update\logs\`.
+
+- **The same failure is not repeated daily.** It is reported once, then again
+  only after `MORNINGDAW_REMIND_DAYS` (default `3`) has passed or a different
+  failure appears.
+- `MORNINGDAW_STALE_DAYS` (default `7`) sets how long without a successful run
+  counts as stale. A run that succeeds after a gap clears it without a
+  notification; a run that fails after a gap says how long the gap was.
+- `run --no-notify` suppresses notifications for one invocation and records
+  nothing, so the next normal run still reports the outstanding failure.
+- `MORNINGDAW_NO_NOTIFY=1` does the same for a whole environment.
+- **No logged-on session means no toast.** A run under a service, another user's
+  session, or a locked-down desktop still writes the event log entry — that text
+  lives in the event's details, not in its one-line summary.
+
+`status` and the TUI show the same verdict (`health`, `last success`,
+`failed runs`), so you can check without waiting to be told.
+
 ## Where things live
 
 ```

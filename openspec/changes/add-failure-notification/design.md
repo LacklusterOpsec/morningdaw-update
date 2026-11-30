@@ -41,6 +41,12 @@ Two fields carry it: `last_success` (ISO timestamp) and `consecutive_failures`.
 A single `assess_health(state, now)` returns a verdict (`healthy` / `unhealthy`)
 plus a reason and a fingerprint. Everything else — toast, event log, TUI,
 `status` — renders that verdict.
+The verdict is taken twice: once **before** the run mutates the counters, and once
+after. The run's own outcome decides whether to notify; the pre-run verdict is
+passed along so a long gap can be named in the message. This is what lets a
+successful run after an outage clear silently (spec scenario "Daemon never
+restarted") while a failing run after the same gap still says how long the gap
+was.
 *Alternatives:* querying Task Scheduler's last result (cannot see install-time
 failures, and the deferred case reports `0`); inferring from log files (fragile
 parsing).

@@ -96,6 +96,10 @@ FEED_TTL = timedelta(hours=20)
 INSTALL_TIMEOUT = 600  # seconds to wait for the installer to finish
 KEEP_ZIPS = 3
 
+DEFAULT_STALE_DAYS = 7
+DEFAULT_REMIND_DAYS = 3
+DEFAULT_DEFERRED_LIMIT = 2  # one deferral is normal; two in a row is not
+
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "morningdaw-update"
 INSTALLER_DIR = APP_DIR / "installers"
 LOG_DIR = APP_DIR / "logs"
@@ -147,6 +151,11 @@ class State:
     last_check: str | None = None
     last_run: str | None = None
     last_error: str | None = None
+    last_success: str | None = None
+    consecutive_failures: int = 0
+    consecutive_deferrals: int = 0
+    last_notified_fingerprint: str | None = None
+    last_notified_at: str | None = None
     history: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
@@ -174,6 +183,232 @@ class State:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+# --------------------------------------------------------------------------
+# health
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class Health:
+    """Whether the updater is doing its job, in a form every front-end can draw."""
+
+    ok: bool
+    reason: str
+    fingerprint: str
+
+    @property
+    def verdict(self) -> str:
+        return "healthy" if self.ok else "unhealthy"
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        log.warning("%s=%r is not a number; using %s", name, raw, default)
+        return default
+    return value if value >= 0 else default
+
+
+def _env_flag(name: str) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return False
+    return raw.strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _fingerprint(kind: str, detail: str | None = None) -> str:
+    return hashlib.sha256(f"{kind}|{detail or ''}".encode()).hexdigest()[:16]
+
+
+def assess_health(state: State, now: datetime | None = None) -> Health:
+    """Judge the last run. Never guesses and never notifies; callers decide."""
+    now = now or datetime.now(timezone.utc).astimezone()
+    stale_days = _env_int("MORNINGDAW_STALE_DAYS", DEFAULT_STALE_DAYS)
+
+    if state.consecutive_failures > 0:
+        detail = state.last_error or "the last run failed"
+        return Health(False, detail, _fingerprint("error", detail))
+    if state.consecutive_deferrals >= DEFAULT_DEFERRED_LIMIT:
+        detail = f"MorningDAW was running for {state.consecutive_deferrals} runs in a row"
+        return Health(False, detail, _fingerprint("deferred", "runs"))
+    last_success = _parse_iso(state.last_success)
+    if last_success is None:
+        if state.last_run is None and state.last_check is None:
+            return Health(True, "no runs recorded yet", _fingerprint("idle"))
+        return Health(False, "no successful run has been recorded", _fingerprint("never"))
+    age = now - last_success
+    if age > timedelta(days=stale_days):
+        return Health(
+            False,
+            f"no successful run in {age.days} days (window is {stale_days})",
+            _fingerprint("stale"),
+        )
+    return Health(True, f"last success {state.last_success}", _fingerprint("ok"))
+
+
+def record_outcome(state: State, code: int) -> None:
+    """Update the durable health counters from a run's exit code."""
+    if code in (EXIT_OK, EXIT_UPDATED):
+        state.last_success = now_iso()
+        state.consecutive_failures = 0
+        state.consecutive_deferrals = 0
+    elif code == EXIT_DEFERRED:
+        state.consecutive_deferrals += 1
+    else:
+        state.consecutive_failures += 1
+
+
+def _powershell(script: str, timeout: int = 20) -> bool:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WINDOWS else 0
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            creationflags=flags,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("powershell failed: %s", exc)
+        return False
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip().splitlines()
+        log.warning("powershell exited %s: %s", result.returncode, detail[-1] if detail else "no output")
+        return False
+    return True
+
+
+def _ps_text(value: str) -> str:
+    """Carry a message into PowerShell without quoting it."""
+    import base64
+
+    return f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{base64.b64encode(value.encode()).decode()}'))"
+
+
+def _notify_event_log(title: str, message: str) -> bool:
+    if not IS_WINDOWS:
+        return False
+    text = _ps_text(f"{title}\n{message}")
+    source = lambda name: f"[Diagnostics.EventLog]::WriteEntry('{name}', $text, 'Warning', 1)"  # noqa: E731
+    script = (
+        f"$text = {text}; "
+        f"try {{ {source('MorningDAW Update')}; exit 0 }} catch {{}} "
+        f"try {{ {source('Application')}; exit 0 }} catch {{}} exit 1"
+    )
+    return _powershell(script)
+
+
+def _interactive_session() -> bool:
+    if not IS_WINDOWS:
+        return False
+    return os.environ.get("SESSIONNAME", "").strip().lower() not in ("", "services")
+
+
+def _notify_toast(title: str, message: str) -> bool:
+    if not _interactive_session():
+        log.info("no interactive session; skipping the toast")
+        return False
+    script = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "Add-Type -AssemblyName System.Drawing; "
+        f"$title = {_ps_text(title)}; $text = {_ps_text(message)}; "
+        "$n = New-Object System.Windows.Forms.NotifyIcon; "
+        "$n.Icon = [System.Drawing.SystemIcons]::Warning; "
+        "$n.Visible = $true; "
+        "$n.ShowBalloonTip(10000, $title, $text, "
+        "[System.Windows.Forms.ToolTipIcon]::Warning); "
+        "Start-Sleep -Milliseconds 6000; $n.Dispose()"
+    )
+    return _powershell(script, timeout=30)
+
+
+def notify(title: str, message: str) -> None:
+    """Best effort: the event log entry is primary, the toast is decoration."""
+    for channel in (_notify_event_log, _notify_toast):
+        try:
+            channel(title, message)
+        except Exception as exc:  # noqa: BLE001 - a notification may never break a run
+            log.warning("%s failed: %s", channel.__name__, exc)
+
+
+def _notification_text(state: State, health: Health, prior: Health | None = None) -> tuple[str, str]:
+    title = "MorningDAW is not being kept up to date"
+    log_path = LOG_DIR / f"run-{datetime.now():%Y%m%d}.log"
+    lines = [
+        health.reason,
+        f"Installed {state.installed_version or 'unknown'}, "
+        f"newest known {state.latest_version or 'unknown'}.",
+        f"Log: {log_path}",
+    ]
+    if prior is not None and not prior.ok and prior.reason != health.reason:
+        lines.insert(1, f"Before this run: {prior.reason}.")
+    return title, "\n".join(lines)
+
+
+def maybe_notify(
+    state: State,
+    code: int,
+    allow: bool = True,
+    deliver: Any = None,
+    prior: Health | None = None,
+) -> bool:
+    """Notify about an unhealthy run, respecting suppression and reminders.
+
+    `prior` is the health verdict taken before the run changed the counters, so
+    a long gap can be mentioned even though this run has already succeeded.
+
+    Returns True when a notification was delivered (and recorded in state).
+    """
+    if not allow:
+        return False
+    if _env_flag("MORNINGDAW_NO_NOTIFY"):
+        log.info("notifications suppressed by MORNINGDAW_NO_NOTIFY")
+        return False
+
+    health = assess_health(state)
+    if health.ok:
+        return False
+
+    remind_days = _env_int("MORNINGDAW_REMIND_DAYS", DEFAULT_REMIND_DAYS)
+    last_at = _parse_iso(state.last_notified_at)
+    same_failure = health.fingerprint == state.last_notified_fingerprint
+    if same_failure and last_at is not None:
+        quiet_until = last_at + timedelta(days=remind_days)
+        if datetime.now(timezone.utc).astimezone() < quiet_until:
+            log.info("already told about this failure; staying quiet until %s", quiet_until)
+            return False
+
+    title, message = _notification_text(state, health, prior)
+    deliver = deliver or notify
+    try:
+        deliver(title, message)
+    except Exception as exc:  # noqa: BLE001 - delivery must not change the outcome
+        log.warning("could not deliver the notification: %s", exc)
+        return False
+
+    state.last_notified_fingerprint = health.fingerprint
+    state.last_notified_at = now_iso()
+    log.warning("notified: %s", health.reason)
+    return True
+
 
 
 # --------------------------------------------------------------------------
@@ -856,72 +1091,80 @@ def cmd_login(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     state = State.load()
+    prior = assess_health(state)
     try:
-        installed = read_installed()
-        state.installed_version = installed["version"]
-        state.installed_build = installed["build"]
-        state.install_location = installed["location"]
-
-        release = latest_release(fetch_feed(force=args.force))
-        state.latest_version = release.version
-        state.latest_build = release.build
-        state.last_check = now_iso()
-
-        if not version_newer(release.version, installed["version"]):
-            log.info("up to date (%s)", installed["version"] or "unknown")
-            state.last_error = None
-            state.last_run = now_iso()
-            state.save()
-            return EXIT_OK
-
-        log.info("update available: %s -> %s", installed["version"], release.display)
-        if args.dry_run:
-            log.info("dry run: would sign in and download %s", release.version)
-            return EXIT_UPDATED
-
-        session = sign_in(state, interactive=args.interactive)
-        if not state.user_id:
-            raise AuthError("no user id; run `morningdaw-update login` first")
-
-        library = fetch_library(session, state.user_id)
-        entry = windows_library_entry(library)
-        version_id = newest_version_id(entry)
-        library_version = entry.get("latest_version") or {}
-        library_filename = str(library_version.get("filename") or "")
-        library_label = str(library_version.get("version_label") or release.version)
-        log.info("library version %s (id %s)", library_label, version_id)
-
-        build = build_from_filename(library_filename) or release.build
-        state.latest_build = build
-        state.latest_version = library_label
-        target = save_zip_name(library_label, build, library_filename)
-
-        download_installer(session, state.user_id, version_id, target)
-        verify = verify_zip(target)
-        state.latest_zip = str(target)
-        state.record("downloaded", version=library_label, sha256=verify["sha256"])
-
-        if verify["checksum_ok"] is False:
-            raise UpdaterError("checksum mismatch; refusing to install")
-
-        code = install_zip(target, state, force=args.force)
-        prune_installers()
-        state.last_error = None
-        state.last_run = now_iso()
-        state.save()
-        return code
+        code = _run_attempt(args, state)
     except Needs2FA:
         state.last_error = "2FA code required"
         state.record("needs_2fa")
-        state.save()
         log.error("login needs a 2FA code; run `morningdaw-update login`")
-        return EXIT_NEEDS_2FA
+        code = EXIT_NEEDS_2FA
     except UpdaterError as exc:
         state.last_error = str(exc)
         state.record("error", message=str(exc))
-        state.save()
         log.error("%s", exc)
-        return EXIT_ERROR
+        code = EXIT_ERROR
+
+    if not args.dry_run:
+        record_outcome(state, code)
+        if maybe_notify(state, code, allow=not getattr(args, "no_notify", False), prior=prior):
+            state.record("notified", reason=state.last_error or "unhealthy")
+    state.save()
+    return code
+
+
+def _run_attempt(args: argparse.Namespace, state: State) -> int:
+    installed = read_installed()
+    state.installed_version = installed["version"]
+    state.installed_build = installed["build"]
+    state.install_location = installed["location"]
+
+    release = latest_release(fetch_feed(force=args.force))
+    state.latest_version = release.version
+    state.latest_build = release.build
+    state.last_check = now_iso()
+
+    if not version_newer(release.version, installed["version"]):
+        log.info("up to date (%s)", installed["version"] or "unknown")
+        state.last_error = None
+        state.last_run = now_iso()
+        return EXIT_OK
+
+    log.info("update available: %s -> %s", installed["version"], release.display)
+    if args.dry_run:
+        log.info("dry run: would sign in and download %s", release.version)
+        return EXIT_UPDATED
+
+    session = sign_in(state, interactive=args.interactive)
+    if not state.user_id:
+        raise AuthError("no user id; run `morningdaw-update login` first")
+
+    library = fetch_library(session, state.user_id)
+    entry = windows_library_entry(library)
+    version_id = newest_version_id(entry)
+    library_version = entry.get("latest_version") or {}
+    library_filename = str(library_version.get("filename") or "")
+    library_label = str(library_version.get("version_label") or release.version)
+    log.info("library version %s (id %s)", library_label, version_id)
+
+    build = build_from_filename(library_filename) or release.build
+    state.latest_build = build
+    state.latest_version = library_label
+    target = save_zip_name(library_label, build, library_filename)
+
+    download_installer(session, state.user_id, version_id, target)
+    verify = verify_zip(target)
+    state.latest_zip = str(target)
+    state.record("downloaded", version=library_label, sha256=verify["sha256"])
+
+    if verify["checksum_ok"] is False:
+        raise UpdaterError("checksum mismatch; refusing to install")
+
+    code = install_zip(target, state, force=args.force)
+    prune_installers()
+    state.last_error = None
+    state.last_run = now_iso()
+    return code
 
 
 def cmd_install(args: argparse.Namespace) -> int:
@@ -951,6 +1194,7 @@ def cmd_rollback(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     state = State.load()
     installed = read_installed()
+    health = assess_health(state)
     from rich.console import Console
     from rich.table import Table
 
@@ -966,6 +1210,9 @@ def cmd_status(args: argparse.Namespace) -> int:
     table.add_row("last check", state.last_check or "never")
     table.add_row("last run", state.last_run or "never")
     table.add_row("last error", state.last_error or "none")
+    table.add_row("health", f"{health.verdict} — {health.reason}")
+    table.add_row("last success", state.last_success or "never")
+    table.add_row("failed runs", str(state.consecutive_failures))
     table.add_row("state file", str(STATE_FILE))
     Console().print(table)
     return EXIT_OK
@@ -1064,6 +1311,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="stop before downloading")
     p.add_argument("--interactive", action="store_true", help="allow 2FA prompts")
     p.add_argument("--quiet", action="store_true", help="no console output")
+    p.add_argument("--no-notify", action="store_true", help="do not notify about an unhealthy run")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("install", help="install a downloaded zip")

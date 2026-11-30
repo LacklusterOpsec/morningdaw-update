@@ -117,6 +117,290 @@ def test_zip_name() -> None:
     assert fallback.name == "MorningDAW-1.7.7-build3621054-Windows.zip"
 
 
+# --- run-health (add-failure-notification) -------------------------------
+
+import contextlib  # noqa: E402
+import os  # noqa: E402
+import tempfile  # noqa: E402
+from datetime import datetime, timedelta, timezone  # noqa: E402
+
+
+@contextlib.contextmanager
+def app_dir():
+    """Point the engine's state file and log directory at a temp directory."""
+    old_state, old_log = m.STATE_FILE, m.LOG_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        m.STATE_FILE = Path(tmp) / "state.json"
+        m.LOG_DIR = Path(tmp) / "logs"
+        try:
+            yield Path(tmp)
+        finally:
+            m.STATE_FILE, m.LOG_DIR = old_state, old_log
+
+
+@contextlib.contextmanager
+def env(**values):
+    saved = {key: os.environ.get(key) for key in values}
+    os.environ.update({key: str(value) for key, value in values.items()})
+    try:
+        yield
+    finally:
+        for key, old in saved.items():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+
+
+@contextlib.contextmanager
+def patched(**attributes):
+    saved = {key: getattr(m, key) for key in attributes}
+    for key, value in attributes.items():
+        setattr(m, key, value)
+    try:
+        yield
+    finally:
+        for key, value in saved.items():
+            setattr(m, key, value)
+
+
+def _collector():
+    delivered: list[tuple[str, str]] = []
+
+    def deliver(title: str, message: str) -> None:
+        delivered.append((title, message))
+
+    return delivered, deliver
+
+
+def test_state_health_fields_default_and_old_state_loads() -> None:
+    fresh = m.State()
+    assert fresh.last_success is None
+    assert fresh.consecutive_failures == 0
+    assert fresh.consecutive_deferrals == 0
+    with app_dir():
+        m.STATE_FILE.write_text(
+            '{"installed_version": "1.8.1", "user_id": 12345, "last_error": null}',
+            encoding="utf-8",
+        )
+        loaded = m.State.load()
+        assert loaded.installed_version == "1.8.1"
+        assert loaded.user_id == 12345
+        assert loaded.last_success is None
+        assert loaded.consecutive_failures == 0
+        assert loaded.last_notified_fingerprint is None
+
+
+def test_record_outcome_all_exit_codes() -> None:
+    state = m.State()
+    m.record_outcome(state, m.EXIT_OK)
+    assert state.last_success is not None
+    assert state.consecutive_failures == 0
+
+    state.consecutive_failures = 2
+    m.record_outcome(state, m.EXIT_ERROR)
+    assert state.consecutive_failures == 3
+
+    m.record_outcome(state, m.EXIT_NEEDS_2FA)
+    assert state.consecutive_failures == 4
+
+    m.record_outcome(state, m.EXIT_DEFERRED)
+    assert state.consecutive_deferrals == 1
+    assert state.consecutive_failures == 4
+
+    m.record_outcome(state, m.EXIT_UPDATED)
+    assert state.consecutive_failures == 0
+    assert state.consecutive_deferrals == 0
+    assert state.last_success is not None
+
+
+def test_assess_health_cases() -> None:
+    now = datetime.now(timezone.utc).astimezone()
+    fresh = m.State(last_success=now.isoformat(), last_run=now.isoformat())
+    assert m.assess_health(fresh, now).ok
+
+    failing = m.State(last_success=now.isoformat(), consecutive_failures=1, last_error="boom")
+    verdict = m.assess_health(failing, now)
+    assert not verdict.ok and "boom" in verdict.reason
+
+    stale = m.State(last_success=(now - timedelta(days=9)).isoformat(), last_run=now.isoformat())
+    assert not m.assess_health(stale, now).ok
+
+    deferred = m.State(
+        last_success=now.isoformat(),
+        consecutive_deferrals=m.DEFAULT_DEFERRED_LIMIT,
+    )
+    assert not m.assess_health(deferred, now).ok
+
+    single_deferral = m.State(last_success=now.isoformat(), consecutive_deferrals=1)
+    assert m.assess_health(single_deferral, now).ok
+
+    # a success clears a stale verdict
+    recovering = m.State(last_success=(now - timedelta(days=9)).isoformat())
+    assert not m.assess_health(recovering, now).ok
+    m.record_outcome(recovering, m.EXIT_OK)
+    assert m.assess_health(recovering, now).ok
+
+    # the stale window is configurable
+    with env(MORNINGDAW_STALE_DAYS=30):
+        recent = m.State(last_success=(now - timedelta(days=9)).isoformat())
+        assert m.assess_health(recent, now).ok
+
+
+def test_maybe_notify_policy() -> None:
+    delivered, deliver = _collector()
+    state = m.State(
+        installed_version="1.8.1",
+        latest_version="1.8.2",
+        consecutive_failures=1,
+        last_error="login failed: WrongCredentials",
+    )
+    assert m.maybe_notify(state, m.EXIT_ERROR, deliver=deliver) is True
+    assert len(delivered) == 1
+    assert "1.8.1" in delivered[0][1] and "1.8.2" in delivered[0][1]
+
+    # identical failure inside the reminder window stays quiet
+    assert m.maybe_notify(state, m.EXIT_ERROR, deliver=deliver) is False
+    assert len(delivered) == 1
+
+    # a different failure is reported immediately
+    state.last_error = "download refused: Not a valid token"
+    assert m.maybe_notify(state, m.EXIT_ERROR, deliver=deliver) is True
+    assert len(delivered) == 2
+
+    # the same failure comes back once the reminder interval elapses
+    now = datetime.now(timezone.utc).astimezone()
+    aged = m.State(
+        consecutive_failures=1,
+        last_error="login failed: WrongCredentials",
+        last_notified_fingerprint=m._fingerprint("error", "login failed: WrongCredentials"),
+        last_notified_at=(now - timedelta(days=4)).isoformat(),
+    )
+    assert m.maybe_notify(aged, m.EXIT_ERROR, deliver=deliver) is True
+
+    # a healthy run never notifies
+    healthy = m.State(last_success=now.isoformat())
+    assert m.maybe_notify(healthy, m.EXIT_OK, deliver=deliver) is False
+
+    # a long gap is mentioned even though the failure itself is the trigger
+    before = m.State(last_success=(now - timedelta(days=9)).isoformat())
+    prior = m.assess_health(before, now)
+    assert not prior.ok and "no successful run" in prior.reason
+    after_gap = m.State(
+        last_success=(now - timedelta(days=9)).isoformat(),
+        consecutive_failures=1,
+        last_error="download refused: Not a valid token",
+    )
+    delivered.clear()
+    assert m.maybe_notify(after_gap, m.EXIT_ERROR, deliver=deliver, prior=prior) is True
+    assert "Before this run: no successful run" in delivered[0][1]
+
+
+def test_notification_can_be_suppressed_without_state() -> None:
+    delivered, deliver = _collector()
+    state = m.State(consecutive_failures=1, last_error="boom")
+    with env(MORNINGDAW_NO_NOTIFY="1"):
+        assert m.maybe_notify(state, m.EXIT_ERROR, deliver=deliver) is False
+        assert state.last_notified_fingerprint is None
+        assert state.last_notified_at is None
+    assert m.maybe_notify(state, m.EXIT_ERROR, deliver=deliver) is True
+    assert len(delivered) == 1
+
+    # the run-level opt-out is equally stateless
+    quiet = m.State(consecutive_failures=1, last_error="boom")
+    assert m.maybe_notify(quiet, m.EXIT_ERROR, allow=False, deliver=deliver) is False
+    assert quiet.last_notified_fingerprint is None
+
+
+def test_notification_failure_never_raises() -> None:
+    def boom(title: str, message: str) -> None:
+        raise RuntimeError("no channel available")
+
+    state = m.State(consecutive_failures=1, last_error="boom")
+    assert m.maybe_notify(state, m.EXIT_ERROR, deliver=boom) is False
+    assert state.last_notified_fingerprint is None
+
+
+def _run_args(*extra: str):
+    return m.build_parser().parse_args(["run", *extra])
+
+
+def test_cmd_run_reports_codes_and_records_outcomes() -> None:
+    delivered, deliver = _collector()
+    update_feed = {
+        "status": "OK",
+        "data": [
+            {
+                "code": "MORNINGDAW",
+                "items": [
+                    {"software_platform": "windows", "latest_version": {"version_label": "1.9.0"}}
+                ],
+            }
+        ],
+    }
+    session = m.Session(token="stub", user_id=12345)
+
+    def fake_sign_in(state, interactive=True):
+        state.user_id = session.user_id
+        return session
+
+    with app_dir() as tmp:
+
+        def fake_download(session_, user_id, version_id, dest):
+            Path(dest).write_bytes(b"PK\x03\x04" + b"0" * 2048)
+            return Path(dest)
+
+        common = dict(
+            read_installed=lambda: {"version": "1.8.1", "build": None, "location": "", "uninstall": None},
+            fetch_feed=lambda force=False: update_feed,
+            sign_in=fake_sign_in,
+            fetch_library=lambda session_, user_id: LIBRARY,
+            save_zip_name=lambda label, build, filename: tmp / "x.zip",
+            download_installer=fake_download,
+            verify_zip=lambda path: {"sha256": "0" * 64, "checksum_ok": True, "notes": []},
+            install_zip=lambda path, state, force=False: m.EXIT_UPDATED,
+            prune_installers=lambda: None,
+            notify=deliver,
+        )
+
+        # up to date -> EXIT_OK and a fresh success timestamp
+        with patched(**{**common, "read_installed": lambda: {"version": "1.9.0", "build": None, "location": "", "uninstall": None}}):
+            state = m.State(last_success=None)
+            m.STATE_FILE.write_text("{}", encoding="utf-8")
+            assert m.cmd_run(_run_args()) == m.EXIT_OK
+            assert m.State.load().last_success is not None
+
+        # install path -> EXIT_UPDATED, and a raising notifier cannot change it
+        with patched(**{**common, "notify": lambda title, message: (_ for _ in ()).throw(RuntimeError("boom"))}):
+            assert m.cmd_run(_run_args()) == m.EXIT_UPDATED
+
+        # error path -> EXIT_ERROR, failure counted, notification attempted
+        def failing_sign_in(state, interactive=True):
+            raise m.AuthError("login failed: WrongCredentials")
+
+        with patched(**{**common, "sign_in": failing_sign_in}):
+            before = len(delivered)
+            assert m.cmd_run(_run_args()) == m.EXIT_ERROR
+            saved = m.State.load()
+            assert saved.consecutive_failures >= 1
+            assert len(delivered) > before
+
+        # 2FA path -> EXIT_NEEDS_2FA
+
+        def needs_2fa(state, interactive=True):
+            raise m.Needs2FA("challenge")
+
+        with patched(**{**common, "sign_in": needs_2fa}):
+            assert m.cmd_run(_run_args()) == m.EXIT_NEEDS_2FA
+
+        # dry run: same code, and no health bookkeeping
+        with app_dir():
+            with patched(**common):
+                assert m.cmd_run(_run_args("--dry-run")) == m.EXIT_UPDATED
+                assert m.cmd_run(_run_args("--dry-run", "--no-notify")) == m.EXIT_UPDATED
+                assert m.State.load().consecutive_failures == 0
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:

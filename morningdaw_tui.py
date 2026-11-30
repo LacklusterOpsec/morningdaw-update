@@ -68,6 +68,13 @@ class UpdaterApp(App):
             lines.append(f"[yellow]Pending install: {state.pending_version}[/yellow]")
         if state.last_error:
             lines.append(f"[red]Last error: {state.last_error}[/red]")
+        health = engine.assess_health(state)
+        colour = "green" if health.ok else "red"
+        lines.append(f"[{colour}]Health[/{colour}]  {health.verdict} — {health.reason}")
+        lines.append(
+            f"[bold]Last success[/bold]  {state.last_success or 'never'}"
+            f"   [bold]Failed runs[/bold]  {state.consecutive_failures}"
+        )
         self.query_one("#status", Static).update("\n".join(lines))
 
     def write(self, message: str) -> None:
