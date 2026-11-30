@@ -94,6 +94,14 @@ EXIT_NEEDS_2FA = 40
 
 FEED_TTL = timedelta(hours=20)
 INSTALL_TIMEOUT = 600  # seconds to wait for the installer to finish
+
+INSTALLER_STATUS_TEXT = {
+    1: "setup was cancelled",
+    2: "fatal error during setup",
+    3: "this Windows version is not supported",
+    4: "insufficient privileges",
+    5: "not enough disk space",
+}
 KEEP_ZIPS = 3
 
 DEFAULT_STALE_DAYS = 7
@@ -955,11 +963,7 @@ def install_zip(zip_path: Path, state: State, force: bool = False) -> int:
         installer = find_installer(work)
         log.info("running installer %s", installer.name)
         params = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP-"
-        if is_admin():
-            subprocess.run([str(installer), *params.split()], check=False, timeout=INSTALL_TIMEOUT)
-        else:
-            _run_elevated(installer, params)
-            _wait_for_version(state.latest_version)
+        _run_installer(installer, params)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -974,22 +978,75 @@ def install_zip(zip_path: Path, state: State, force: bool = False) -> int:
     return EXIT_UPDATED
 
 
-def _run_elevated(installer: Path, params: str) -> None:
-    rc = ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", str(installer), params, str(installer.parent), 1
+def _installer_failure(status: int) -> str:
+    reason = INSTALLER_STATUS_TEXT.get(status)
+    return f"installer exited with status {status}" + (f" ({reason})" if reason else "")
+
+
+def _run_installer(installer: Path, params: str, timeout: int = INSTALL_TIMEOUT) -> int:
+    """Run the installer and fail loudly unless it reports success."""
+    status = _installer_status(installer, params, timeout)
+    if status != 0:
+        raise UpdaterError(_installer_failure(status))
+    return status
+
+
+def _installer_status(installer: Path, params: str, timeout: int) -> int:
+    """Return the installer's exit status, raising when it cannot be known."""
+    if is_admin():
+        try:
+            completed = subprocess.run([str(installer), *params.split()], timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise UpdaterError(f"installer did not finish within {timeout}s") from exc
+        except OSError as exc:
+            raise UpdaterError(f"could not start the installer: {exc}") from exc
+        return int(completed.returncode)
+
+    spec = json.dumps({"path": str(installer), "args": params, "dir": str(installer.parent)})
+    script = (
+        f"$spec = {_ps_text(spec)} | ConvertFrom-Json; "
+        "try { "
+        "$p = Start-Process -FilePath $spec.path -ArgumentList $spec.args "
+        "-WorkingDirectory $spec.dir -Verb RunAs -Wait -PassThru -ErrorAction Stop; "
+        "[pscustomobject]@{ ok = $true; code = $p.ExitCode } | ConvertTo-Json -Compress "
+        "} catch { "
+        "[pscustomobject]@{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress "
+        "}"
     )
-    if rc <= 32:
-        raise UpdaterError(f"elevation was refused (code {rc})")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if IS_WINDOWS else 0
+    try:
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            creationflags=flags,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise UpdaterError(f"installer did not finish within {timeout}s") from exc
+    except OSError as exc:
+        raise UpdaterError(f"could not ask for elevation: {exc}") from exc
+
+    outcome = _parse_installer_outcome(completed.stdout)
+    if not outcome.get("ok"):
+        reason = str(outcome.get("error") or "no detail from the elevation prompt")
+        raise UpdaterError(f"elevation was refused or failed: {reason}")
+    return int(outcome.get("code") or 0)
 
 
-def _wait_for_version(expected: str | None, timeout: int = INSTALL_TIMEOUT) -> None:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        current = read_installed()["version"]
-        if current and (not expected or not version_newer(expected, current)):
-            return
-        time.sleep(5)
-    log.warning("installer did not finish within %ss", timeout)
+def _parse_installer_outcome(stdout: str) -> dict[str, Any]:
+    text = (stdout or "").strip()
+    if not text:
+        raise UpdaterError("could not determine the installer's outcome: no output")
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        raise UpdaterError(
+            f"could not determine the installer's outcome: {text.splitlines()[0][:200]}"
+        ) from None
+    if not isinstance(data, dict):
+        raise UpdaterError("could not determine the installer's outcome")
+    return data
 
 
 # --------------------------------------------------------------------------

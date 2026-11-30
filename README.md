@@ -71,6 +71,8 @@ the next day. The TUI shows the pending version.
 - The zip is checked with `zipfile.testzip()` and, when the archive ships a
   `.sha256`, against that checksum before anything is installed.
 - The installer runs with Inno Setup's `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
+- A refused elevation or a failing installer is reported as a failure: the update
+  stays pending and the next run tries again, rather than being recorded as done.
 - The last three installers are kept so `rollback` works.
 - Nothing is installed while `MorningDaw.exe` is running.
 - Every run appends to `%LOCALAPPDATA%\morningdaw-update\logs\`.

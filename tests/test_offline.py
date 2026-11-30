@@ -120,6 +120,7 @@ def test_zip_name() -> None:
 # --- run-health (add-failure-notification) -------------------------------
 
 import contextlib  # noqa: E402
+import logging  # noqa: E402
 import os  # noqa: E402
 import tempfile  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
@@ -135,6 +136,12 @@ def app_dir():
         try:
             yield Path(tmp)
         finally:
+            # setup_logging() opens a file handler; Windows will not delete the
+            # directory until it is closed.
+            for handler in list(m.log.handlers):
+                if isinstance(handler, logging.FileHandler):
+                    m.log.removeHandler(handler)
+                    handler.close()
             m.STATE_FILE, m.LOG_DIR = old_state, old_log
 
 
@@ -399,6 +406,112 @@ def test_cmd_run_reports_codes_and_records_outcomes() -> None:
                 assert m.cmd_run(_run_args("--dry-run")) == m.EXIT_UPDATED
                 assert m.cmd_run(_run_args("--dry-run", "--no-notify")) == m.EXIT_UPDATED
                 assert m.State.load().consecutive_failures == 0
+
+
+# --- install-execution (fix-install-outcome-reporting) --------------------
+
+import types  # noqa: E402
+import zipfile  # noqa: E402
+
+
+def _fake_installer_zip(tmp: Path) -> Path:
+    path = tmp / "MorningDAW-1.9.0-build-1-Windows-x64.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("MorningDAW-1.9.0-build-1-Windows-x64.exe", b"MZ" + b"0" * 2048)
+    return path
+
+
+def test_installer_status_mapping() -> None:
+    with patched(_installer_status=lambda *args: 0):
+        assert m._run_installer(Path("setup.exe"), "/VERYSILENT") == 0
+
+    with patched(_installer_status=lambda *args: 1):
+        try:
+            m._run_installer(Path("setup.exe"), "/VERYSILENT")
+        except m.UpdaterError as exc:
+            assert "cancelled" in str(exc)
+        else:
+            raise AssertionError("a cancelled setup was accepted as success")
+
+    with patched(_installer_status=lambda *args: 99):
+        try:
+            m._run_installer(Path("setup.exe"), "/VERYSILENT")
+        except m.UpdaterError as exc:
+            assert "status 99" in str(exc)
+        else:
+            raise AssertionError("an unknown failure status was accepted")
+
+
+def test_installer_outcome_parsing() -> None:
+    assert m._parse_installer_outcome('{"ok":true,"code":0}')["code"] == 0
+    refused = m._parse_installer_outcome(
+        '{"ok":false,"error":"The operation was canceled by the user"}'
+    )
+    assert refused["ok"] is False and "canceled" in refused["error"]
+    for bad in ("", "not json", "[1,2]"):
+        try:
+            m._parse_installer_outcome(bad)
+        except m.UpdaterError:
+            continue
+        raise AssertionError(f"{bad!r} was accepted as an installer outcome")
+
+
+def test_privileged_run_returns_the_process_status() -> None:
+    class Completed:
+        returncode = 3
+
+    seen: list[list[str]] = []
+
+    def fake_run(args, **kwargs):
+        seen.append(list(args))
+        return Completed()
+
+    fake_subprocess = types.SimpleNamespace(run=fake_run, CREATE_NO_WINDOW=0)
+    with patched(is_admin=lambda: True, subprocess=fake_subprocess):
+        status = m._installer_status(Path("C:/tmp/setup.exe"), "/VERYSILENT", 30)
+    assert status == 3
+    assert seen and seen[0][0].endswith("setup.exe")
+
+
+def test_install_zip_records_state_only_after_success() -> None:
+    with app_dir() as tmp:
+        zip_path = _fake_installer_zip(tmp)
+        good = m.State(
+            installed_version="1.8.0", pending_version="1.9.0", latest_version="1.9.0"
+        )
+        with patched(
+            is_running=lambda: False,
+            _installer_status=lambda *args: 0,
+            read_installed=lambda: {
+                "version": "1.9.0",
+                "build": "1",
+                "location": "C:/Program Files/MorningDAW/",
+                "uninstall": None,
+            },
+        ):
+            assert m.install_zip(zip_path, good) == m.EXIT_UPDATED
+        assert good.installed_version == "1.9.0"
+        assert good.pending_version is None
+
+        bad = m.State(
+            installed_version="1.8.0", pending_version="1.9.0", latest_version="1.9.0"
+        )
+        with patched(is_running=lambda: False, _installer_status=lambda *args: 1):
+            try:
+                m.install_zip(zip_path, bad)
+            except m.UpdaterError as exc:
+                assert "cancelled" in str(exc)
+            else:
+                raise AssertionError("a cancelled setup was recorded as installed")
+        assert bad.installed_version == "1.8.0"
+        assert bad.pending_version == "1.9.0"
+
+
+def test_install_command_reports_failure_as_exit_error() -> None:
+    with app_dir() as tmp:
+        zip_path = _fake_installer_zip(tmp)
+        with patched(is_running=lambda: False, _installer_status=lambda *args: 2):
+            assert m.main(["install", "--zip", str(zip_path)]) == m.EXIT_ERROR
 
 
 def main() -> int:
