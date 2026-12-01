@@ -19,7 +19,7 @@
 
 - [x] 3.1 Replace the read-only grep test with "the window never writes state or credentials itself" and assert the engine calls it is allowed to make; verify it fails if `State.save` is added
 - [x] 3.2 Update the README window section: it can now update, sign in, roll back and install a file; note the UAC prompt appears over the window
-- [ ] 3.3 Walk the whole thing on this machine: open, update (already current), roll back to the kept 1.8.1, then check the badge and status agree
+- [x] 3.3 Walk the whole thing on this machine: open, update (already current), roll back to the kept 1.8.1, then check the badge and status agree
 
 ## Workflow follow-up
 

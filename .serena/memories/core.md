@@ -4,7 +4,7 @@ Unattended updater for MorningDAW (Morningdew Media). Windows and Linux; macOS d
 
 ## Layout
 - `morningdaw_update.py` — engine + CLI, one module. Sections in order: errors, state, health/notify, versions, http, auth, library/download, install, housekeeping, platforms, CLI.
-- `morningdaw_gui.py` — read-only Tkinter window (`gui` subcommand).
+- `morningdaw_gui.py` — Tkinter window (`gui` subcommand). It can update, sign in, roll back and install a file, but only through engine calls (`run_update`, `login_and_store`, `install_zip`); it never writes state or credentials itself, and a test enforces that.
 - `morningdaw_tui.py` — Textual TUI (`tui`), thin wrapper over the engine.
 - `tests/test_offline.py` — the entire suite: plain asserts, no pytest, run by `main()`.
 - `openspec/specs/**` — behavioural source of truth (run-health, install-execution, gui-frontend, platform-support).
