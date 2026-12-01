@@ -74,14 +74,19 @@ Exit codes: `0` up to date, `10` installed, `20` deferred (DAW running),
 uv run --script morningdaw_update.py gui
 ```
 
-A read-only window: installed vs. newest version, pending install, whether
+The window that shows installed vs. newest version, pending install, whether
 MorningDAW is running, the signed-in account, the health verdict and the last
-successful run, plus **Check for updates** and **Changelog**.
+successful run — and can act on them: **Update now**, **Sign in**, **Rollback**
+and **Install file…**, plus **Changelog** and **Refresh**.
 
-It deliberately cannot install, download, sign in, or change the task. That keeps
-it safe to leave open next to the 03:00 job — it reads the same `state.json` and
-never writes it. Installing from the window is a separate change, not a missing
-button.
+Every action calls the engine function the CLI uses, so outcomes and exit codes
+match the command line; the window never writes `state.json` itself. Long work
+runs on a worker thread and the download shows a progress bar. If the account
+needs a two-factor code, a dialog asks for it and the same run continues.
+Installing raises the usual UAC prompt, which appears over the window.
+
+It does not register or remove the daily task — that needs elevation and stays a
+CLI concern.
 
 Only one window runs per session; launching a second says one is already open and
 exits. Started from a terminal it keeps a console window attached — hiding that

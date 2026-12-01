@@ -15,7 +15,8 @@ import sys
 import threading
 import tkinter as tk
 from datetime import datetime
-from tkinter import ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import morningdaw_update as engine
 
@@ -116,6 +117,7 @@ class UpdaterWindow(tk.Tk):
         self._busy = False
         self._vars: dict[str, tk.StringVar] = {}
         self._results: queue.Queue = queue.Queue()
+        self._action_buttons: list[ttk.Button] = []
         _scale_for_dpi(self)
         self._build()
         self.refresh()
@@ -212,23 +214,32 @@ class UpdaterWindow(tk.Tk):
             self._vars[label] = var
 
         controls = tk.Frame(outer, bg=p["bg"])
-        controls.pack(fill="x", pady=(0, 10))
-        self._check = ttk.Button(
-            controls, text="Check for updates", style="Accent.TButton", command=self.start_check
-        )
-        self._check.pack(side="left")
-        self._notes = ttk.Button(
-            controls, text="Changelog", style="Ghost.TButton", command=self.start_notes
-        )
-        self._notes.pack(side="left", padx=(8, 0))
-        ttk.Button(controls, text="Refresh", style="Ghost.TButton", command=self.refresh).pack(
-            side="left", padx=(8, 0)
-        )
-        ttk.Button(controls, text="Close", style="Ghost.TButton", command=self.destroy).pack(
-            side="right"
-        )
+        controls.pack(fill="x", pady=(0, 8))
+        for text, command, style_name in (
+            ("Update now", self.start_update, "Accent.TButton"),
+            ("Sign in", self.start_sign_in, "Ghost.TButton"),
+            ("Rollback", self.start_rollback, "Ghost.TButton"),
+            ("Install file…", self.start_install_file, "Ghost.TButton"),
+            ("Changelog", self.start_notes, "Ghost.TButton"),
+            ("Refresh", self.refresh, "Ghost.TButton"),
+        ):
+            button = ttk.Button(controls, text=text, style=style_name, command=command)
+            button.pack(side="left", padx=(0, 8))
+            self._action_buttons.append(button)
+        self._close = ttk.Button(controls, text="Close", style="Ghost.TButton", command=self.destroy)
+        self._close.pack(side="right")
         self._activity = tk.Label(controls, text="", bg=p["bg"], fg=p["muted"], font=("Segoe UI", 9))
         self._activity.pack(side="right", padx=(0, 12))
+
+        self._progress = ttk.Progressbar(outer, mode="determinate", style="Horizontal.TProgressbar")
+        style.configure(
+            "Horizontal.TProgressbar",
+            background=p["accent"],
+            troughcolor=p["surface"],
+            bordercolor=p["bg"],
+            lightcolor=p["accent"],
+            darkcolor=p["accent"],
+        )
 
         log_frame = tk.Frame(outer, bg=p["border"], padx=1, pady=1)
         log_frame.pack(fill="both", expand=True)
@@ -261,9 +272,7 @@ class UpdaterWindow(tk.Tk):
             width=10,
         )
         style.map("Slim.Vertical.TScrollbar", background=[("active", p["accent"])])
-        scroll = ttk.Scrollbar(
-            log_frame, style="Slim.Vertical.TScrollbar", command=self._log.yview
-        )
+        scroll = ttk.Scrollbar(log_frame, style="Slim.Vertical.TScrollbar", command=self._log.yview)
         self._log.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self._log.pack(side="left", fill="both", expand=True)
@@ -294,9 +303,7 @@ class UpdaterWindow(tk.Tk):
 
         p = self.PALETTE
         self._badge.configure(
-            text=health.verdict.upper(),
-            bg=p["ok"] if health.ok else p["bad"],
-            fg="#08111c",
+            text=health.verdict.upper(), bg=p["ok"] if health.ok else p["bad"], fg="#08111c"
         )
         current = str(installed.get("version") or "")
         latest = state.latest_version or ""
@@ -339,11 +346,60 @@ class UpdaterWindow(tk.Tk):
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
         state = "disabled" if busy else "normal"
-        self._check.configure(state=state)
-        self._notes.configure(state=state)
-        self._activity.configure(text="working…" if busy else "")
+        for button in self._action_buttons:
+            button.configure(state=state)
+        if not busy:
+            self._activity.configure(text="")
+            self._hide_progress()
 
-    # -- actions --------------------------------------------------------
+    # -- progress -------------------------------------------------------
+
+    def _show_progress(self, received: int, total: int | None) -> None:
+        if not self._progress.winfo_ismapped():
+            self._progress.pack(fill="x", pady=(0, 10), before=self._log.master)
+        if total:
+            self._progress.stop()
+            self._progress.configure(mode="determinate", maximum=total, value=received)
+            self._activity.configure(
+                text=f"downloading {received / 1_048_576:.1f} / {total / 1_048_576:.1f} MB"
+            )
+        else:
+            self._progress.configure(mode="indeterminate")
+            self._progress.start(12)
+            self._activity.configure(text="downloading…")
+
+    def _hide_progress(self) -> None:
+        self._progress.stop()
+        if self._progress.winfo_ismapped():
+            self._progress.pack_forget()
+
+    def _progress_callback(self, received: int, total: int | None) -> None:
+        self._post(lambda r=received, t=total: self._show_progress(r, t))
+
+    def _ask_code(self, challenge: str) -> str:
+        """Runs on the worker thread; the dialog itself runs on the UI thread."""
+        answer: dict[str, str | None] = {}
+        done = threading.Event()
+
+        def ask() -> None:
+            try:
+                answer["code"] = simpledialog.askstring(
+                    "Two-factor code",
+                    "This account needs a two-factor code.\nEnter the current code:",
+                    parent=self,
+                )
+            finally:
+                done.set()
+
+        self._post(ask)
+        if not done.wait(120):
+            raise engine.UpdaterError("no second-factor code was supplied in time")
+        code = (answer.get("code") or "").strip()
+        if not code:
+            raise engine.UpdaterError("no second-factor code was supplied")
+        return code
+
+    # -- check and notes ------------------------------------------------
 
     def start_check(self) -> None:
         if self._busy:
@@ -395,9 +451,241 @@ class UpdaterWindow(tk.Tk):
             self.write(f"— {release.display} —", "title")
             for line in (release.notes or "(no notes published)").splitlines():
                 self.write(_plain_text(line), "info")
-            # write() scrolls to the end; notes should open at their first line
             self._log.see(start)
         self._set_busy(False)
+
+    # -- update ---------------------------------------------------------
+
+    def start_update(self) -> None:
+        if self._busy:
+            return
+        self._set_busy(True)
+        self.write("Starting update…", "info")
+        threading.Thread(target=self._update_worker, daemon=True).start()
+
+    def _update_worker(self) -> None:
+        try:
+            code = engine.run_update(
+                engine.State.load(), twofa=self._ask_code, progress=self._progress_callback
+            )
+            self._post(lambda finished=code: self._finish_update(finished, None))
+        except Exception as exc:  # noqa: BLE001
+            self._post(lambda error=exc: self._finish_update(None, error))
+
+    def _finish_update(self, code: int | None, error: Exception | None) -> None:
+        if error is not None:
+            self.write(f"Update failed: {error}", "error")
+        else:
+            text = _code_text(code)
+            self.write(f"Update finished: {text}", "ok" if code in (0, 10) else "warn")
+        self._set_busy(False)
+        self.refresh()
+
+    # -- sign in --------------------------------------------------------
+
+    def start_sign_in(self) -> None:
+        if self._busy:
+            return
+        dialog = SignInDialog(self)
+        self.wait_window(dialog)
+        if not dialog.result:
+            return
+        email, password, code = dialog.result
+        self._set_busy(True)
+        self.write("Signing in…", "info")
+        threading.Thread(
+            target=self._sign_in_worker, args=(email, password, code), daemon=True
+        ).start()
+
+    def _sign_in_worker(self, email: str, password: str, code: str) -> None:
+        try:
+            session = engine.login_and_store(email, password, code or None)
+            self._post(lambda s=session: self._finish_sign_in(s, None))
+        except Exception as exc:  # noqa: BLE001
+            self._post(lambda error=exc: self._finish_sign_in(None, error))
+
+    def _finish_sign_in(self, session, error: Exception | None) -> None:
+        if error is not None:
+            self.write(f"Sign-in failed: {error}", "error")
+        else:
+            self.write(f"Signed in as {session.email or 'unknown'} (user {session.user_id}).", "ok")
+        self._set_busy(False)
+        self.refresh()
+
+    # -- rollback and install -------------------------------------------
+
+    def start_rollback(self) -> None:
+        if self._busy:
+            return
+        folder = engine.INSTALLER_DIR
+        zips = (
+            sorted(folder.glob("*.zip"), key=lambda path: path.stat().st_mtime, reverse=True)
+            if folder.exists()
+            else []
+        )
+        if not zips:
+            self.write("No kept installers to roll back to.", "warn")
+            return
+        dialog = ChoiceDialog(self, "Roll back to which build?", [z.name for z in zips])
+        self.wait_window(dialog)
+        if dialog.result is None:
+            return
+        target = zips[dialog.result]
+        if not messagebox.askyesno(
+            "Roll back",
+            f"Reinstall {target.name}?\n\nThis replaces the installed MorningDAW.",
+            parent=self,
+        ):
+            return
+        self._set_busy(True)
+        self.write(f"Rolling back with {target.name}…", "warn")
+        threading.Thread(target=self._install_worker, args=(target,), daemon=True).start()
+
+    def start_install_file(self) -> None:
+        if self._busy:
+            return
+        chosen = filedialog.askopenfilename(
+            parent=self,
+            title="Choose an installer zip",
+            filetypes=[("Installer zip", "*.zip"), ("All files", "*.*")],
+        )
+        if not chosen:
+            return
+        target = Path(chosen)
+        if not messagebox.askyesno(
+            "Install file",
+            f"Install {target.name}?\n\nThis replaces the installed MorningDAW.",
+            parent=self,
+        ):
+            return
+        self._set_busy(True)
+        self.write(f"Installing {target.name}…", "warn")
+        threading.Thread(target=self._install_worker, args=(target,), daemon=True).start()
+
+    def _install_worker(self, target: Path) -> None:
+        try:
+            verify = engine.verify_zip(target)
+            if verify.get("checksum_ok") is False:
+                raise engine.UpdaterError("checksum mismatch; refusing to install")
+            code = engine.install_zip(target, engine.State.load(), force=True)
+            self._post(lambda finished=code: self._finish_install(finished, None))
+        except Exception as exc:  # noqa: BLE001
+            self._post(lambda error=exc: self._finish_install(None, error))
+
+    def _finish_install(self, code: int | None, error: Exception | None) -> None:
+        if error is not None:
+            self.write(f"Install failed: {error}", "error")
+        else:
+            self.write(f"Install finished: {_code_text(code)}", "ok" if code in (0, 10) else "warn")
+        self._set_busy(False)
+        self.refresh()
+
+def _code_text(code: int | None) -> str:
+    return {
+        engine.EXIT_OK: "already up to date",
+        engine.EXIT_UPDATED: "installed",
+        engine.EXIT_DEFERRED: "deferred (MorningDAW is running)",
+        engine.EXIT_NEEDS_2FA: "needs a two-factor code",
+        engine.EXIT_ERROR: "failed",
+    }.get(code, f"exit {code}")
+
+
+class SignInDialog(tk.Toplevel):
+    """Modal email/password/code form. Sets `result` to a 3-tuple, or leaves it None."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        p = parent.PALETTE
+        self.result: tuple[str, str, str] | None = None
+        self.title("Sign in")
+        self.configure(bg=p["bg"])
+        self.resizable(False, False)
+        self.transient(parent)
+        body = tk.Frame(self, bg=p["bg"], padx=18, pady=16)
+        body.pack(fill="both", expand=True)
+        self._email = tk.StringVar(value=engine.stored_email() or "")
+        self._password = tk.StringVar()
+        self._code = tk.StringVar()
+        rows = (
+            ("Email", self._email, False),
+            ("Password", self._password, True),
+            ("2FA code (if enabled)", self._code, False),
+        )
+        for row, (label, var, secret) in enumerate(rows):
+            tk.Label(body, text=label, bg=p["bg"], fg=p["muted"], font=("Segoe UI", 9)).grid(
+                row=row, column=0, sticky="w", pady=6
+            )
+            entry = tk.Entry(
+                body, textvariable=var, width=34, relief="flat", bg=p["surface"], fg=p["text"],
+                insertbackground=p["text"], show="*" if secret else "",
+            )
+            entry.grid(row=row, column=1, sticky="we", padx=(12, 0), pady=6)
+            if row == 0:
+                entry.focus_set()
+        buttons = tk.Frame(body, bg=p["bg"])
+        buttons.grid(row=len(rows), column=0, columnspan=2, sticky="e", pady=(10, 0))
+        ttk.Button(buttons, text="Sign in", style="Accent.TButton", command=self._submit).pack(
+            side="right"
+        )
+        ttk.Button(buttons, text="Cancel", style="Ghost.TButton", command=self.destroy).pack(
+            side="right", padx=(0, 8)
+        )
+        self.bind("<Return>", lambda event: self._submit())
+        self.bind("<Escape>", lambda event: self.destroy())
+        self.grab_set()
+
+    def _submit(self) -> None:
+        email = self._email.get().strip()
+        password = self._password.get()
+        if not email or not password:
+            messagebox.showwarning("Sign in", "Email and password are both required.", parent=self)
+            return
+        self.result = (email, password, self._code.get().strip())
+        self.destroy()
+
+
+class ChoiceDialog(tk.Toplevel):
+    """Modal single-choice list. Sets `result` to the chosen index, or leaves it None."""
+
+    def __init__(self, parent, title: str, options: list[str]):
+        super().__init__(parent)
+        p = parent.PALETTE
+        self.result: int | None = None
+        self.title(title)
+        self.configure(bg=p["bg"])
+        self.transient(parent)
+        body = tk.Frame(self, bg=p["bg"], padx=16, pady=14)
+        body.pack(fill="both", expand=True)
+        frame = tk.Frame(body, bg=p["border"], padx=1, pady=1)
+        frame.pack(fill="both", expand=True)
+        self._list = tk.Listbox(
+            frame, height=min(10, len(options)), bg=p["surface"], fg=p["text"],
+            selectbackground=p["accent"], selectforeground="#08111c", relief="flat",
+            highlightthickness=0, activestyle="none", font=("Consolas", 9),
+        )
+        for option in options:
+            self._list.insert("end", option)
+        self._list.selection_set(0)
+        self._list.pack(fill="both", expand=True)
+        buttons = tk.Frame(body, bg=p["bg"])
+        buttons.pack(fill="x", pady=(10, 0))
+        ttk.Button(buttons, text="Install", style="Accent.TButton", command=self._submit).pack(
+            side="right"
+        )
+        ttk.Button(buttons, text="Cancel", style="Ghost.TButton", command=self.destroy).pack(
+            side="right", padx=(0, 8)
+        )
+        self._list.bind("<Double-Button-1>", lambda event: self._submit())
+        self.bind("<Return>", lambda event: self._submit())
+        self.bind("<Escape>", lambda event: self.destroy())
+        self.grab_set()
+
+    def _submit(self) -> None:
+        selection = self._list.curselection()
+        if not selection:
+            return
+        self.result = int(selection[0])
+        self.destroy()
 
 
 def run_selftest() -> int:

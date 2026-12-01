@@ -790,8 +790,8 @@ def _as_int(value: Any) -> int | None:
         return None
 
 
-def sign_in(state: State, interactive: bool = True) -> Session:
-    """Log in using stored credentials, prompting for a 2FA code if needed."""
+def sign_in(state: State, interactive: bool = True, twofa=None) -> Session:
+    """Log in with stored credentials; a provider can answer a 2FA challenge."""
     email = state.email or stored_email()
     password = stored_password()
     if not email or not password:
@@ -800,14 +800,34 @@ def sign_in(state: State, interactive: bool = True) -> Session:
     try:
         session = login(email, password)
     except Needs2FA as challenge:
-        if not interactive:
+        if twofa is not None:
+            code = twofa(challenge.challenge)
+        elif interactive:
+            code = _prompt_2fa()
+        else:
             raise
-        code = _prompt_2fa()
         session = login(email, password, totp_code=code, challenge=challenge.challenge)
 
     if session.user_id:
         state.user_id = session.user_id
     state.email = session.email or email
+    return session
+
+def login_and_store(email: str, password: str, code: str | None = None) -> Session:
+    """Sign in with credentials from a caller (CLI prompt or the window)."""
+    try:
+        session = login(email, password)
+    except Needs2FA as challenge:
+        if not code:
+            raise UpdaterError("this account needs a two-factor code") from None
+        session = login(email, password, totp_code=code, challenge=challenge.challenge)
+
+    store_credentials(email, password)
+    state = State.load()
+    state.email = session.email or email
+    state.user_id = session.user_id
+    state.record("login", user_id=session.user_id)
+    state.save()
     return session
 
 
@@ -866,7 +886,7 @@ def newest_version_id(entry: dict[str, Any]) -> int:
     return version_id
 
 
-def download_installer(session: Session, user_id: int, version_id: int, dest: Path) -> Path:
+def download_installer(session: Session, user_id: int, version_id: int, dest: Path, progress=None) -> Path:
     """POST the download action and stream the zip to disk."""
     fields = {
         "req": "download_software_version",
@@ -888,14 +908,19 @@ def download_installer(session: Session, user_id: int, version_id: int, dest: Pa
                 response.read()
                 text = response.text.strip()
                 try:
-                    body = json.loads(text)
-                    message = body.get("result") or body.get("status") or text
+                    body_body = json.loads(text)
+                    message = body_body.get("result") or body_body.get("status") or text
                 except json.JSONDecodeError:
                     message = text[:200]
                 raise UpdaterError(f"download refused: {message}")
+            total = int(response.headers.get("content-length") or 0) or None
+            received = 0
             with partial.open("wb") as handle:
                 for chunk in response.iter_bytes(1024 * 256):
                     handle.write(chunk)
+                    received += len(chunk)
+                    if progress is not None:
+                        progress(received, total)
 
     size = partial.stat().st_size
     if size < 1024:
@@ -1439,10 +1464,36 @@ def cmd_login(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    state = State.load()
+    return run_update(
+        State.load(),
+        force=args.force,
+        dry_run=args.dry_run,
+        interactive=args.interactive,
+        no_notify=getattr(args, "no_notify", False),
+    )
+
+
+def run_update(
+    state: State,
+    *,
+    force: bool = False,
+    dry_run: bool = False,
+    interactive: bool = True,
+    no_notify: bool = False,
+    twofa=None,
+    progress=None,
+) -> int:
+    """The whole update pipeline, shared by the CLI and the window."""
     prior = assess_health(state)
     try:
-        code = _run_attempt(args, state)
+        code = _run_attempt(
+            state,
+            force=force,
+            dry_run=dry_run,
+            interactive=interactive,
+            twofa=twofa,
+            progress=progress,
+        )
     except Needs2FA:
         state.last_error = "2FA code required"
         state.record("needs_2fa")
@@ -1454,21 +1505,29 @@ def cmd_run(args: argparse.Namespace) -> int:
         log.error("%s", exc)
         code = EXIT_ERROR
 
-    if not args.dry_run:
+    if not dry_run:
         record_outcome(state, code)
-        if maybe_notify(state, code, allow=not getattr(args, "no_notify", False), prior=prior):
+        if maybe_notify(state, code, allow=not no_notify, prior=prior):
             state.record("notified", reason=state.last_error or "unhealthy")
     state.save()
     return code
 
 
-def _run_attempt(args: argparse.Namespace, state: State) -> int:
+def _run_attempt(
+    state: State,
+    *,
+    force: bool = False,
+    dry_run: bool = False,
+    interactive: bool = True,
+    twofa=None,
+    progress=None,
+) -> int:
     installed = read_installed()
     state.installed_version = installed["version"]
     state.installed_build = installed["build"]
     state.install_location = installed["location"]
 
-    release = latest_release(fetch_feed(force=args.force))
+    release = latest_release(fetch_feed(force=force))
     state.latest_version = release.version
     state.latest_build = release.build
     state.last_check = now_iso()
@@ -1480,11 +1539,11 @@ def _run_attempt(args: argparse.Namespace, state: State) -> int:
         return EXIT_OK
 
     log.info("update available: %s -> %s", installed["version"], release.display)
-    if args.dry_run:
+    if dry_run:
         log.info("dry run: would sign in and download %s", release.version)
         return EXIT_UPDATED
 
-    session = sign_in(state, interactive=args.interactive)
+    session = sign_in(state, interactive=interactive, twofa=twofa)
     if not state.user_id:
         raise AuthError("no user id; run `morningdaw-update login` first")
 
@@ -1501,7 +1560,7 @@ def _run_attempt(args: argparse.Namespace, state: State) -> int:
     state.latest_version = library_label
     target = save_zip_name(library_label, build, library_filename)
 
-    download_installer(session, state.user_id, version_id, target)
+    download_installer(session, state.user_id, version_id, target, progress=progress)
     verify = verify_zip(target)
     state.latest_zip = str(target)
     state.record("downloaded", version=library_label, sha256=verify["sha256"])
@@ -1509,7 +1568,7 @@ def _run_attempt(args: argparse.Namespace, state: State) -> int:
     if verify["checksum_ok"] is False:
         raise UpdaterError("checksum mismatch; refusing to install")
 
-    code = install_zip(target, state, force=args.force)
+    code = install_zip(target, state, force=force)
     prune_installers()
     state.last_error = None
     state.last_run = now_iso()

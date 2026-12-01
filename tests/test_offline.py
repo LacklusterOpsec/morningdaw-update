@@ -96,6 +96,89 @@ def test_login_parsing() -> None:
     assert session.user_id == 12345
     assert session.email == "someone@example.com"
 
+def test_sign_in_answers_twofa_through_a_provider() -> None:
+    calls = {"codes": [], "logins": 0}
+    session = m.Session(token="t", user_id=42, email="a@example.com")
+
+    def fake_login(email, password, totp_code=None, challenge=None):
+        calls["logins"] += 1
+        if totp_code is None:
+            raise m.Needs2FA("challenge-1")
+        calls["codes"].append((challenge, totp_code))
+        return session
+
+    with patched(login=fake_login, stored_email=lambda: "a@example.com", stored_password=lambda: "pw"):
+        state = m.State()
+        result = m.sign_in(state, twofa=lambda challenge: "123456")
+
+    assert calls["logins"] == 2
+    assert calls["codes"] == [("challenge-1", "123456")]
+    assert result is session
+    assert state.user_id == 42
+
+
+def test_sign_in_without_a_provider_cannot_answer_twofa() -> None:
+    def fake_login(email, password, totp_code=None, challenge=None):
+        raise m.Needs2FA("challenge-1")
+
+    with patched(login=fake_login, stored_email=lambda: "a@example.com", stored_password=lambda: "pw"):
+        try:
+            m.sign_in(m.State(), interactive=False)
+        except m.Needs2FA:
+            pass
+        else:
+            raise AssertionError("an unanswered 2FA challenge was swallowed")
+
+
+class _FakeResponse:
+    def __init__(self, chunks, headers):
+        self.status_code = 200
+        self.headers = headers
+        self.text = ""
+        self._chunks = chunks
+
+    def iter_bytes(self, size):
+        yield from self._chunks
+
+    def read(self):
+        return b""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _FakeClient:
+    def __init__(self, response):
+        self._response = response
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def stream(self, *args, **kwargs):
+        return self._response
+
+
+def test_download_reports_progress_in_bytes() -> None:
+    chunks = [b"x" * (256 * 1024), b"y" * 1024]
+    headers = {"content-type": "application/zip", "content-length": str(sum(map(len, chunks)))}
+    seen: list[tuple[int, int | None]] = []
+    session = m.Session(token="t", user_id=1)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "build.zip"
+        with patched(_client=lambda: _FakeClient(_FakeResponse(chunks, headers))):
+            m.download_installer(session, 1, 294, dest, progress=lambda done, total: seen.append((done, total)))
+
+    assert seen[0] == (len(chunks[0]), sum(map(len, chunks)))
+    assert seen[-1][0] == sum(map(len, chunks))
+    assert seen[-1][1] == sum(map(len, chunks))
+
 
 def test_2fa_shape() -> None:
     assert LOGIN_2FA["status"] == "NEEDS_2FA"
@@ -479,13 +562,13 @@ def test_cmd_run_reports_codes_and_records_outcomes() -> None:
     }
     session = m.Session(token="stub", user_id=12345)
 
-    def fake_sign_in(state, interactive=True):
+    def fake_sign_in(state, interactive=True, twofa=None):
         state.user_id = session.user_id
         return session
 
     with app_dir() as tmp:
 
-        def fake_download(session_, user_id, version_id, dest):
+        def fake_download(session_, user_id, version_id, dest, progress=None):
             Path(dest).write_bytes(b"PK\x03\x04" + b"0" * 2048)
             return Path(dest)
 
@@ -513,7 +596,7 @@ def test_cmd_run_reports_codes_and_records_outcomes() -> None:
             assert m.cmd_run(_run_args()) == m.EXIT_UPDATED
 
         # error path -> EXIT_ERROR, failure counted, notification attempted
-        def failing_sign_in(state, interactive=True):
+        def failing_sign_in(state, interactive=True, twofa=None):
             raise m.AuthError("login failed: WrongCredentials")
 
         with patched(**{**common, "sign_in": failing_sign_in}):
@@ -525,7 +608,7 @@ def test_cmd_run_reports_codes_and_records_outcomes() -> None:
 
         # 2FA path -> EXIT_NEEDS_2FA
 
-        def needs_2fa(state, interactive=True):
+        def needs_2fa(state, interactive=True, twofa=None):
             raise m.Needs2FA("challenge")
 
         with patched(**{**common, "sign_in": needs_2fa}):
@@ -695,12 +778,21 @@ def test_gui_status_lines_report_the_same_facts() -> None:
     assert set(lines) == set(gui.FIELDS)
 
 
-def test_gui_module_cannot_mutate_anything() -> None:
+def test_gui_acts_only_through_the_engine() -> None:
     source = (Path(__file__).resolve().parent.parent / "morningdaw_gui.py").read_text(
         encoding="utf-8"
     )
-    for forbidden in ("State.save", "sign_in(", "download_installer(", "install_zip("):
-        assert forbidden not in source, f"the read-only window calls {forbidden}"
+    # the window must not write state or credentials itself
+    for forbidden in ("State.save", "store_credentials", "keyring", "delete_password"):
+        assert forbidden not in source, f"the window writes state itself: {forbidden}"
+    # ...and the actions it offers must go through the engine
+    for required in (
+        "engine.run_update",
+        "engine.login_and_store",
+        "engine.install_zip",
+        "engine.verify_zip",
+    ):
+        assert required in source, f"the window bypasses the engine: {required}"
 
 
 class _FakeRelease:
