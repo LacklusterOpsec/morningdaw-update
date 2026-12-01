@@ -73,6 +73,23 @@ Only one window runs per session; launching a second says one is already open an
 exits. Started from a terminal it keeps a console window attached — hiding that
 needs `pythonw` or packaging, which isn't done.
 
+## Platforms
+
+| Platform | State |
+| --- | --- |
+| Windows | supported — the reference path: Inno installer, Scheduled Task, Event Log + toast |
+| Linux | supported — portable directory install, systemd user timer, `notify-send` |
+| macOS | not yet — the payload is a `.pkg` needing root and macOS 12 or newer; see `docs/platforms.md` |
+
+On Linux, `run` installs to `~/Applications/MorningDAW` and symlinks
+`~/.local/bin/morningdaw`; no root is needed. `schedule` writes
+`~/.config/systemd/user/morningdaw-update.{service,timer}` and enables the timer,
+so a working user session bus is required. Credentials go to Secret Service, so
+the same desktop-session requirement applies to `login`.
+
+Anything the platform does not implement refuses with a message and exit `30`
+rather than guessing or falling back to another platform's build.
+
 ## Scheduling
 
 ```powershell
@@ -137,8 +154,8 @@ installed and newest known versions, and today's log file under
   run.cmd             wrapper used by the scheduled task
 ```
 
-Credentials live in Windows Credential Manager under the service name
-`morningdaw-update`, not in a file.
+Credentials live in the OS keychain — Windows Credential Manager, Secret Service
+on Linux — never in a file.
 
 ## Notes
 

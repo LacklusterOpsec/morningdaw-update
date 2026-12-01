@@ -766,6 +766,14 @@ def test_unsupported_platform_refuses_instead_of_guessing() -> None:
             raise AssertionError("an unsupported platform did not refuse")
 
 
+def test_version_parsing_survives_the_real_banner() -> None:
+    text = "MorningDAW - v1.8.1 [build 3634299]"
+    assert m._version_from_text(text) == "1.8.1"
+    assert m._version_from_text("morningdaw 2.0.0\n") == "2.0.0"
+    assert m._version_from_text("build 3634299 only") is None
+    assert m._version_from_text("") is None
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:

@@ -10,11 +10,11 @@
 
 ## 2. Phase B — Linux
 
-- [ ] 2.1 Implement Linux `installed_version` by running `morningdaw --version` with a timeout, returning unknown when it cannot be parsed; verify against the real 1.8.1 tarball unpacked in a temp prefix
-- [ ] 2.2 Implement Linux `install`: verify sha256, unpack the outer zip, unpack the inner `tar.xz`, replace the target directory without leaving a half-replaced copy, symlink the binary; verify by installing into a temp prefix and confirming `morningdaw --version` afterwards
-- [ ] 2.3 Implement Linux `is_running` with `pgrep`; verify while a dummy process named `morningdaw` is and is not running
-- [ ] 2.4 Implement `schedule`/`unschedule` as a systemd user timer and service; verify `systemctl --user list-timers` shows the trigger and that removing it leaves nothing behind
-- [ ] 2.5 Implement Linux `notify` with `notify-send`, falling back to the log when it fails or no session bus exists; verify a message arrives and that the fallback writes the log line
+- [x] 2.1 Implement Linux `installed_version` by running `morningdaw --version` with a timeout, returning unknown when it cannot be parsed; verify against the real 1.8.1 tarball unpacked in a temp prefix
+- [x] 2.2 Implement Linux `install`: verify sha256, unpack the outer zip, unpack the inner `tar.xz`, replace the target directory without leaving a half-replaced copy, symlink the binary; verify by installing into a temp prefix and confirming `morningdaw --version` afterwards
+- [x] 2.3 Implement Linux `is_running` with `pgrep`; verify while a dummy process named `morningdaw` is and is not running
+- [x] 2.4 Implement `schedule`/`unschedule` as a systemd user timer and service; verify `systemctl --user list-timers` shows the trigger and that removing it leaves nothing behind
+- [x] 2.5 Implement Linux `notify` with `notify-send`, falling back to the log when it fails or no session bus exists; verify a message arrives and that the fallback writes the log line
 - [ ] 2.6 Run the whole cycle in a clean Linux VM: `login`, `check`, `run`, verify the install, confirm the health verdict and exit codes; record what differed from Windows in `docs/platforms.md`
 - [ ] 2.7 Add a CI job that runs the offline suite on Linux; verify it passes with the platform fakes
 
@@ -34,7 +34,7 @@ see `design.md` → "Deferred decision: macOS".
 
 ## 4. Closing
 
-- [ ] 4.1 Update `README.md` for three platforms: supported matrix, install locations, scheduling commands, and the macOS privilege caveat; verify each documented command on the platform it names
+- [x] 4.1 Update `README.md` for three platforms: supported matrix, install locations, scheduling commands, and the macOS privilege caveat; verify each documented command on the platform it names
 - [ ] 4.2 Run `openspec verify` against this change before archiving it
 
 ## Workflow follow-up

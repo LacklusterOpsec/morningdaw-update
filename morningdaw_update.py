@@ -978,6 +978,11 @@ def _windows_running() -> bool:
     return "morningdaw.exe" in output.lower()
 
 
+def _version_from_text(text: str) -> str | None:
+    match = re.search(r"\bv?(\d+\.\d+(?:\.\d+)?)\b", text)
+    return match.group(1) if match else None
+
+
 def _binary_version(binary: Path) -> str | None:
     """Ask an installed binary what version it is; None when it will not say."""
     try:
@@ -986,8 +991,7 @@ def _binary_version(binary: Path) -> str | None:
         )
     except (OSError, subprocess.SubprocessError):
         return None
-    match = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", f"{result.stdout}\n{result.stderr}")
-    return match.group(1) if match else None
+    return _version_from_text(f"{result.stdout}\n{result.stderr}")
 
 
 INNO_PARAMS = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP-"
