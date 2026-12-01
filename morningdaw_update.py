@@ -17,13 +17,14 @@ it is to sign in and pull it from the user's library. This script does that
 without a browser:
 
     check      anonymous product feed vs. installed version
-    login      store credentials in Windows Credential Manager
-    run        check -> login -> download -> verify -> silent install
+    login      store email + password in the OS keychain
+    run        check -> sign in -> download -> verify -> silent install
     install    install a zip that was already downloaded
-    rollback   reinstall a kept zip
+    rollback   reinstall a kept installer (newest, or one matching --version)
     status     print current state
-    schedule   register / remove the daily Windows scheduled task
+    schedule   register / remove the daily run (Task Scheduler, or systemd timer)
     tui        interactive terminal UI
+    gui        read-only desktop window
 
 Exit codes (for the scheduler):
     0   no update available
@@ -1533,7 +1534,14 @@ def cmd_rollback(args: argparse.Namespace) -> int:
     zips = sorted(INSTALLER_DIR.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not zips:
         raise UpdaterError("no kept installers")
-    target = next((z for z in zips if args.version and args.version in z.name), zips[0])
+    if args.version:
+        matching = [z for z in zips if args.version in z.name]
+        if not matching:
+            kept = ", ".join(z.name for z in zips)
+            raise UpdaterError(f"no kept installer matches {args.version!r}; kept: {kept}")
+        target = matching[0]
+    else:
+        target = zips[0]
     state = State.load()
     print(f"Rolling back with {target.name}")
     return install_zip(target, state, force=True)

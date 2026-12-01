@@ -56,12 +56,12 @@ manage.
 | Command | What it does |
 | --- | --- |
 | `check` | Compare installed vs. latest. `--json` for scripts, `--notes` for the changelog. |
-| `login` | Store email + password in Windows Credential Manager. Run once. |
+| `login` | Store email + password in the OS keychain. Run once. |
 | `run` | The daily job: check, sign in, download, verify, install. |
 | `install` | Install a zip you already downloaded. |
-| `rollback` | Reinstall a kept zip (the last 3 are kept). |
-| `status` | Show installed, latest, pending, account, last error. |
-| `schedule` | Register the daily Windows task (elevated, no UAC prompt). |
+| `rollback` | Reinstall a kept installer: the newest, or the one matching `--version`. |
+| `status` | Show installed, latest, pending, account, health, last error. |
+| `schedule` | Register the daily run: a Windows scheduled task, or a systemd user timer on Linux. |
 | `tui` | Interactive control panel. |
 | `gui` | Read-only desktop window: status, check, changelog. |
 
