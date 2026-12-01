@@ -5,8 +5,22 @@ without opening the store, signing in, and clicking download.
 
 The app updates every few days. This script checks the public product feed, and
 when there is a new build it signs in to your Morningdew account, downloads the
-Windows installer from your library, and installs it silently — but only when
-the DAW is not running.
+latest build from your library, and installs it silently — but only when the DAW
+is not running.
+
+## What this is
+
+A helper for an account you already own. It signs in with your own credentials,
+reads your own library, and installs the build you are entitled to — the same
+file the store hands you, checked against the checksum the vendor ships with it.
+
+- **Not a bypass.** No licence check is circumvented, nothing is decrypted or
+  redistributed, and no one else's account is involved.
+- **Not affiliated with Morningdew Media**, and not endorsed by them. These are
+  the endpoints their own client uses; they are undocumented and may change.
+- **Nobody needs your password.** Credentials go to the OS keychain on your
+  machine, and the tool sends them nowhere else. If someone offers to "help" and
+  asks for your password or a session token, that is not this tool.
 
 ## How it works
 
@@ -163,5 +177,3 @@ on Linux — never in a file.
   for each update rather than storing a token.
 - If the account has 2FA enabled, the scheduled run cannot complete the login;
   it exits `40` and the TUI or an interactive `run` will prompt for the code.
-- This is a personal updater for an account you own. It reads your own library
-  and downloads the installer you are entitled to. It does not bypass licensing.

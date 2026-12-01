@@ -1,8 +1,24 @@
 # Morningdew backend API
 
-Reverse engineered from the shipped `MorningDaw.exe` (string table) and the
-education site's web client (`assets/*.js`). Everything here is the same API the
-official app and web client use for the account holder's own library.
+How this helper talks to the Morningdew store, so that someone maintaining it can
+see what it does and check that it still does it.
+
+## Scope
+
+- Written for an account holder using **their own** library. Every call here
+  authenticates as you and reads or downloads what your account already has.
+- Nothing here bypasses a licence, decrypts a payload, or shares an account.
+- **Not affiliated with, or endorsed by, Morningdew Media.** These are the
+  endpoints their own client uses, learned by reading the shipped
+  `MorningDaw.exe` string table and the education site's web client
+  (`assets/*.js`), then confirmed against a real account. They are undocumented
+  and can change without notice; this tool fails loudly when they do.
+- Only the calls this helper needs are specified. Other actions the client can
+  perform — orders, licences, receipts, download history — are out of scope and
+  deliberately left unspecified, because this tool never calls them and several
+  change account state.
+- Session tokens are short-lived and specific to an account. Never paste one
+  anywhere, including into an issue.
 
 Base: `https://edu.morningdewmedia.com`
 
@@ -157,25 +173,23 @@ check the body before writing it to disk:
 `variant` is `installer` for the setup build, or `portable` for the portable
 zip (only when `portable_filename` is present).
 
-## Other endpoints observed in the client
+## Other endpoints in the client
 
-Not used by this tool, listed for completeness:
-
-- `POST /api/backend/user_library.php` — `req=get_user_orders`,
-  `req=get_user_app_licenses`, `req=get_user_download_history`,
-  `req=revoke_user_software_access`, `req=regenerate_app_license`,
-  `req=get_order_receipt`
-- `POST /api/backend/products.php` — `req=get_top`
-- `POST /api/backend/game_highscores.php`
-- `POST /api/ajaxUpload.php`
-- `POST /api/backend/security/abuse.php`
-- `POST /api/backend/news.php`, `auth.php`, `course.php`, `course_progress.php`,
-  `my_reviews.php`, `coach_manager.php`, `cart.php`, `stripe_checkout.php`
+The store client can do more than this helper needs: orders, app licences,
+receipts, download history, and a catalogue of unrelated pages (news, courses,
+cart). They are deliberately not specified here. The tool never calls them, and
+several of them change account state, so documenting their shapes would add risk
+without adding function.
 
 ## Rate limiting
 
 The site answers `429` to aggressive probing. The script caches the feed for 20
 hours, retries at most three times, and honours `Retry-After`.
+
+Sign-in is stricter: the response carries a failure counter
+(`{"status":"FAIL","status_reason":"WrongCredentials","data":[{"FailCount":2,"MaxAttempts":5}]}`)
+and locks the account at five. Never fuzz that endpoint — one typo is recoverable,
+a loop is not.
 
 ## CORS
 
