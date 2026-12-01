@@ -103,7 +103,7 @@ def test_2fa_shape() -> None:
 
 
 def test_library_parsing() -> None:
-    entry = m.windows_library_entry(LIBRARY)
+    entry = m.library_entry_for_platform(LIBRARY, "windows")
     assert entry["software_id"] == 13
     assert m.newest_version_id(entry) == 294
 
@@ -124,6 +124,7 @@ import logging  # noqa: E402
 import os  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
+import tarfile  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
 
@@ -672,6 +673,97 @@ def test_gui_single_instance_guard() -> None:
         return
     assert gui.acquire_mutex() is True
     assert gui.acquire_mutex() is False
+
+
+# --- platform-support phase A --------------------------------------------
+
+
+def test_library_entry_is_chosen_per_platform() -> None:
+    assert m.library_entry_for_platform(LIBRARY, "windows")["software_id"] == 13
+    assert m.library_entry_for_platform(LIBRARY, "linux")["software_id"] == 15
+    try:
+        m.library_entry_for_platform(LIBRARY, "macos")
+    except m.UpdaterError as exc:
+        assert "macos" in str(exc)
+    else:
+        raise AssertionError("a missing platform build was not refused")
+    try:
+        m.library_entry_for_platform(LIBRARY, "plan9")
+    except m.UpdaterError as exc:
+        assert "plan9" in str(exc)
+    else:
+        raise AssertionError("an unknown platform was not refused")
+
+
+def test_state_dir_follows_the_platform() -> None:
+    windows = m.default_state_dir("windows")
+    linux = m.default_state_dir("linux")
+    macos = m.default_state_dir("macos")
+    assert windows.name == "morningdaw-update"
+    assert "morningdaw-update" in str(linux) and ".local" in str(linux)
+    assert "Application Support" in str(macos)
+
+
+def test_linux_reads_installed_version_from_the_binary() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        app = Path(tmp) / "app"
+        app.mkdir()
+        (app / "morningdaw").write_bytes(b"#!/bin/sh\n")
+        (app / "uninstall.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        linux = m.LinuxPlatform()
+        with env(MORNINGDAW_APP_DIR=tmp), patched(_binary_version=lambda binary: "1.8.1"):
+            installed = linux.read_installed()
+        assert installed["version"] == "1.8.1"
+        assert installed["location"] == tmp
+        assert installed["uninstall"].endswith("uninstall.sh")
+
+        empty = m.LinuxPlatform()
+        with env(MORNINGDAW_APP_DIR=str(Path(tmp) / "nowhere")):
+            assert empty.read_installed()["version"] is None
+
+
+def test_linux_applies_a_tarball_payload() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        payload = root / "MorningDAW-1.9.0-build-1-Linux-x86_64"
+        (payload / "app").mkdir(parents=True)
+        (payload / "app" / "morningdaw").write_bytes(b"binary-1.9.0")
+        work = root / "work"
+        work.mkdir()
+        archive = work / "payload.tar.xz"
+        with tarfile.open(archive, "w:xz") as tar:
+            tar.add(payload, arcname=payload.name)
+
+        target = root / "install"
+        linux = m.LinuxPlatform()
+        linux._link = lambda binary: None  # no ~/.local/bin in a test
+        with env(MORNINGDAW_APP_DIR=str(target)):
+            linux.apply_payload(work, 60)
+            installed = target / "app" / "morningdaw"
+            assert installed.read_bytes() == b"binary-1.9.0"
+
+            # a second payload replaces the tree rather than nesting it
+            payload2 = root / "MorningDAW-2.0.0-build-2-Linux-x86_64"
+            (payload2 / "app").mkdir(parents=True)
+            (payload2 / "app" / "morningdaw").write_bytes(b"binary-2.0.0")
+            work2 = root / "work2"
+            work2.mkdir()
+            archive2 = work2 / "payload2.tar.xz"
+            with tarfile.open(archive2, "w:xz") as tar:
+                tar.add(payload2, arcname=payload2.name)
+            linux.apply_payload(work2, 60)
+            assert (target / "app" / "morningdaw").read_bytes() == b"binary-2.0.0"
+
+
+def test_unsupported_platform_refuses_instead_of_guessing() -> None:
+    base = m.Platform()
+    for call in (base.read_installed, lambda: base.apply_payload(Path("."), 1)):
+        try:
+            call()
+        except m.UpdaterError as exc:
+            assert "not supported" in str(exc)
+        else:
+            raise AssertionError("an unsupported platform did not refuse")
 
 
 def main() -> int:

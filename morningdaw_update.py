@@ -61,6 +61,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import zipfile
@@ -108,12 +109,31 @@ DEFAULT_STALE_DAYS = 7
 DEFAULT_REMIND_DAYS = 3
 DEFAULT_DEFERRED_LIMIT = 2  # one deferral is normal; two in a row is not
 
-APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "morningdaw-update"
+def platform_key() -> str:
+    """The library's vocabulary for this machine, not sys.platform's."""
+    return {"win32": "windows", "linux": "linux", "darwin": "macos"}.get(
+        sys.platform, sys.platform
+    )
+
+
+def default_state_dir(key: str) -> Path:
+    if key == "windows":
+        return Path(os.environ.get("LOCALAPPDATA", Path.home())) / "morningdaw-update"
+    if key == "linux":
+        base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+        return base / "morningdaw-update"
+    if key == "macos":
+        return Path.home() / "Library" / "Application Support" / "morningdaw-update"
+    return Path.home() / ".morningdaw-update"
+
+
+PLATFORM_KEY = platform_key()
+APP_DIR = default_state_dir(PLATFORM_KEY)
 INSTALLER_DIR = APP_DIR / "installers"
 LOG_DIR = APP_DIR / "logs"
 STATE_FILE = APP_DIR / "state.json"
 FEED_CACHE = APP_DIR / "feed.json"
-RUN_WRAPPER = APP_DIR / "run.cmd"
+RUN_WRAPPER = APP_DIR / ("run.cmd" if PLATFORM_KEY == "windows" else "run.sh")
 
 IS_WINDOWS = sys.platform == "win32"
 log = logging.getLogger("morningdaw-update")
@@ -349,12 +369,11 @@ def _notify_toast(title: str, message: str) -> bool:
 
 
 def notify(title: str, message: str) -> None:
-    """Best effort: the event log entry is primary, the toast is decoration."""
-    for channel in (_notify_event_log, _notify_toast):
-        try:
-            channel(title, message)
-        except Exception as exc:  # noqa: BLE001 - a notification may never break a run
-            log.warning("%s failed: %s", channel.__name__, exc)
+    """Best effort through whatever channel this platform has."""
+    try:
+        PLATFORM.notify(title, message)
+    except Exception as exc:  # noqa: BLE001 - a notification may never break a run
+        log.warning("notification failed: %s", exc)
 
 
 def _notification_text(state: State, health: Health, prior: Health | None = None) -> tuple[str, str]:
@@ -476,10 +495,13 @@ def build_from_filename(name: str | None) -> str | None:
 
 
 def read_installed() -> dict[str, str | None]:
+    """Read the installed copy using this platform's own source of truth."""
+    return PLATFORM.read_installed()
+
+
+def _windows_installed() -> dict[str, str | None]:
     """Read MorningDAW's uninstall entry from the registry."""
     empty = {"version": None, "build": None, "location": None, "uninstall": None}
-    if not IS_WINDOWS:
-        return empty
     import winreg
 
     roots = [
@@ -809,13 +831,27 @@ def fetch_library(session: Session, user_id: int) -> list[dict[str, Any]]:
     return data if isinstance(data, list) else []
 
 
-def windows_library_entry(library: list[dict[str, Any]]) -> dict[str, Any]:
+PLATFORM_ALIASES = {
+    "windows": ("windows", "win"),
+    "linux": ("linux",),
+    "macos": ("mac", "osx", "darwin"),
+}
+
+
+def library_entry_for_platform(
+    library: list[dict[str, Any]], key: str | None = None
+) -> dict[str, Any]:
+    """Pick the entry that belongs to this machine, never another platform's."""
+    key = key or PLATFORM_KEY
+    aliases = PLATFORM_ALIASES.get(key)
+    if not aliases:
+        raise UpdaterError(f"there is no library mapping for platform {key!r}")
     for entry in library:
         platform = str(entry.get("platform") or entry.get("software_platform") or "").lower()
         name = str(entry.get("name") or "").lower()
-        if "win" in platform or "win" in name:
+        if any(alias in platform or alias in name for alias in aliases):
             return entry
-    raise UpdaterError("no Windows entry in the user library")
+    raise UpdaterError(f"no {key} build in the user library")
 
 
 def newest_version_id(entry: dict[str, Any]) -> int:
@@ -916,19 +952,7 @@ def verify_zip(path: Path) -> dict[str, Any]:
 
 
 def is_running() -> bool:
-    if not IS_WINDOWS:
-        return False
-    try:
-        output = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq MorningDaw.exe", "/NH"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return "morningdaw.exe" in output.lower()
+    return PLATFORM.is_running()
 
 
 def is_admin() -> bool:
@@ -938,6 +962,249 @@ def is_admin() -> bool:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except (AttributeError, OSError):
         return False
+
+
+def _windows_running() -> bool:
+    try:
+        output = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq MorningDaw.exe", "/NH"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "morningdaw.exe" in output.lower()
+
+
+def _binary_version(binary: Path) -> str | None:
+    """Ask an installed binary what version it is; None when it will not say."""
+    try:
+        result = subprocess.run(
+            [str(binary), "--version"], capture_output=True, text=True, timeout=15
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", f"{result.stdout}\n{result.stderr}")
+    return match.group(1) if match else None
+
+
+INNO_PARAMS = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP-"
+
+
+class Platform:
+    """The things that differ between operating systems, and nothing else."""
+
+    key = "unknown"
+
+    def read_installed(self) -> dict[str, str | None]:
+        raise UpdaterError(f"MorningDAW updates are not supported on {self.key} yet")
+
+    def is_running(self) -> bool:
+        return False
+
+    def apply_payload(self, work: Path, timeout: int) -> None:
+        raise UpdaterError(f"installing is not supported on {self.key} yet")
+
+    def register_schedule(self, at: str) -> None:
+        raise UpdaterError(f"the daily task is not implemented for {self.key}")
+
+    def remove_schedule(self) -> None:
+        raise UpdaterError(f"the daily task is not implemented for {self.key}")
+
+    def notify(self, title: str, message: str) -> None:
+        log.info("%s: %s", title, message.replace("\n", " | "))
+
+
+class WindowsPlatform(Platform):
+    key = "windows"
+
+    def read_installed(self) -> dict[str, str | None]:
+        return _windows_installed()
+
+    def is_running(self) -> bool:
+        return _windows_running()
+
+    def apply_payload(self, work: Path, timeout: int) -> None:
+        installer = find_installer(work)
+        log.info("running installer %s", installer.name)
+        _run_installer(installer, INNO_PARAMS, timeout)
+
+    def register_schedule(self, at: str) -> None:
+        hour, minute = at.split(":")
+        _write_wrapper()
+        script = (
+            f"$action = New-ScheduledTaskAction -Execute '{RUN_WRAPPER}' "
+            f"-Argument 'run --quiet' -WorkingDirectory '{Path(__file__).parent}'; "
+            f"$trigger = New-ScheduledTaskTrigger -Daily -At {hour}:{minute}; "
+            f"$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable "
+            f"-DontStopIfGoingOnBatteries -AllowStartIfOnBatteries "
+            f"-ExecutionTimeLimit (New-TimeSpan -Hours 1); "
+            f"$principal = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" "
+            f"-RunLevel Highest -LogonType Interactive; "
+            f"Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger "
+            f"-Settings $settings -Principal $principal -Force | Out-Null"
+        )
+        _run_powershell(script)
+        print(f"Daily task registered for {at} (runs elevated, no prompt).")
+
+    def remove_schedule(self) -> None:
+        _run_powershell(
+            f"Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue"
+        )
+        print("Scheduled task removed.")
+
+    def notify(self, title: str, message: str) -> None:
+        for channel in (_notify_event_log, _notify_toast):
+            try:
+                channel(title, message)
+            except Exception as exc:  # noqa: BLE001 - a notification may never break a run
+                log.warning("%s failed: %s", channel.__name__, exc)
+
+
+class LinuxPlatform(Platform):
+    """Portable directory install, systemd user timer, notify-send."""
+
+    key = "linux"
+    binary_name = "morningdaw"
+    unit_name = "morningdaw-update"
+
+    def app_root(self) -> Path:
+        override = os.environ.get("MORNINGDAW_APP_DIR")
+        return Path(override) if override else Path.home() / "Applications" / "MorningDAW"
+
+    def read_installed(self) -> dict[str, str | None]:
+        app = self.app_root() / "app"
+        binary = app / self.binary_name
+        empty = {"version": None, "build": None, "location": None, "uninstall": None}
+        if not binary.exists():
+            return empty
+        uninstall = app / "uninstall.sh"
+        return {
+            "version": _binary_version(binary),
+            "build": None,
+            "location": str(self.app_root()),
+            "uninstall": str(uninstall) if uninstall.exists() else None,
+        }
+
+    def is_running(self) -> bool:
+        try:
+            result = subprocess.run(
+                ["pgrep", "-x", self.binary_name], capture_output=True, timeout=10
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return result.returncode == 0
+
+    def apply_payload(self, work: Path, timeout: int) -> None:
+        archives = sorted(p for p in work.rglob("*.tar.xz") if p.is_file())
+        if len(archives) != 1:
+            raise UpdaterError(f"expected one .tar.xz payload, found {len(archives)}")
+        target = self.app_root()
+        staging = target.parent / f".{target.name}.new"
+        previous = target.parent / f".{target.name}.old"
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        try:
+            with tarfile.open(archives[0]) as archive:
+                try:
+                    archive.extractall(staging, filter="data")
+                except TypeError:  # Python < 3.12
+                    archive.extractall(staging)
+            binaries = [p for p in staging.rglob(self.binary_name) if p.parent.name == "app"]
+            if not binaries:
+                raise UpdaterError("the archive does not contain app/morningdaw")
+            payload = binaries[0].parent.parent
+            shutil.rmtree(previous, ignore_errors=True)
+            if target.exists():
+                target.rename(previous)
+            payload.rename(target)
+        except Exception:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        finally:
+            shutil.rmtree(previous, ignore_errors=True)
+            if staging.exists() and not any(staging.iterdir()):
+                shutil.rmtree(staging, ignore_errors=True)
+        binary = target / "app" / self.binary_name
+        binary.chmod(binary.stat().st_mode | 0o755)
+        self._link(binary)
+
+    def _link(self, binary: Path) -> None:
+        link = Path.home() / ".local" / "bin" / self.binary_name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(binary)
+
+    def register_schedule(self, at: str) -> None:
+        hour, minute = at.split(":")
+        unit_dir = Path.home() / ".config" / "systemd" / "user"
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        service = unit_dir / f"{self.unit_name}.service"
+        timer = unit_dir / f"{self.unit_name}.timer"
+        service.write_text(
+            "[Unit]\n"
+            f"Description={TASK_NAME}\n\n"
+            "[Service]\n"
+            "Type=oneshot\n"
+            f'ExecStart=/usr/bin/env uv run --script "{Path(__file__).resolve()}" run --quiet\n',
+            encoding="utf-8",
+        )
+        timer.write_text(
+            "[Unit]\n"
+            f"Description={TASK_NAME}\n\n"
+            "[Timer]\n"
+            f"OnCalendar=*-*-* {hour}:{minute}:00\n"
+            "Persistent=true\n\n"
+            "[Install]\n"
+            "WantedBy=timers.target\n",
+            encoding="utf-8",
+        )
+        _run(["systemctl", "--user", "daemon-reload"])
+        _run(["systemctl", "--user", "enable", "--now", f"{self.unit_name}.timer"])
+        print(f"Daily task registered for {at} (systemd user timer).")
+
+    def remove_schedule(self) -> None:
+        _run(["systemctl", "--user", "disable", "--now", f"{self.unit_name}.timer"], check=False)
+        unit_dir = Path.home() / ".config" / "systemd" / "user"
+        for name in (f"{self.unit_name}.service", f"{self.unit_name}.timer"):
+            (unit_dir / name).unlink(missing_ok=True)
+        _run(["systemctl", "--user", "daemon-reload"], check=False)
+        print("Scheduled task removed.")
+
+    def notify(self, title: str, message: str) -> None:
+        try:
+            result = subprocess.run(
+                ["notify-send", title, message], capture_output=True, timeout=15
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("notify-send unavailable: %s", exc)
+            return
+        if result.returncode != 0:
+            log.warning("notify-send exited %s", result.returncode)
+
+
+def _run(command: list[str], check: bool = True) -> None:
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise UpdaterError(f"{command[0]} failed: {exc}") from exc
+    if check and result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip().splitlines()
+        raise UpdaterError(
+            f"{' '.join(command)} failed: {detail[-1] if detail else result.returncode}"
+        )
+
+
+PLATFORM: Platform = (
+    WindowsPlatform()
+    if PLATFORM_KEY == "windows"
+    else LinuxPlatform()
+    if PLATFORM_KEY == "linux"
+    else Platform()
+)
 
 
 def find_installer(root: Path) -> Path:
@@ -960,10 +1227,7 @@ def install_zip(zip_path: Path, state: State, force: bool = False) -> int:
     try:
         with zipfile.ZipFile(zip_path) as archive:
             archive.extractall(work)
-        installer = find_installer(work)
-        log.info("running installer %s", installer.name)
-        params = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP-"
-        _run_installer(installer, params)
+        PLATFORM.apply_payload(work, INSTALL_TIMEOUT)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -1197,7 +1461,7 @@ def _run_attempt(args: argparse.Namespace, state: State) -> int:
         raise AuthError("no user id; run `morningdaw-update login` first")
 
     library = fetch_library(session, state.user_id)
-    entry = windows_library_entry(library)
+    entry = library_entry_for_platform(library)
     version_id = newest_version_id(entry)
     library_version = entry.get("latest_version") or {}
     library_filename = str(library_version.get("filename") or "")
@@ -1277,10 +1541,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_schedule(args: argparse.Namespace) -> int:
     if args.remove:
-        _run_powershell(
-            f"Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue"
-        )
-        print("Scheduled task removed.")
+        PLATFORM.remove_schedule()
         return EXIT_OK
 
     try:
@@ -1290,21 +1551,7 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     if not (hour.isdigit() and minute.isdigit() and 0 <= int(hour) <= 23 and 0 <= int(minute) <= 59):
         raise UpdaterError(f"--time must be HH:MM in 24-hour form, got {args.time!r}")
 
-    _write_wrapper()
-    script = (
-        f"$action = New-ScheduledTaskAction -Execute '{RUN_WRAPPER}' "
-        f"-Argument 'run --quiet' -WorkingDirectory '{Path(__file__).parent}'; "
-        f"$trigger = New-ScheduledTaskTrigger -Daily -At {hour}:{minute}; "
-        f"$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable "
-        f"-DontStopIfGoingOnBatteries -AllowStartIfOnBatteries "
-        f"-ExecutionTimeLimit (New-TimeSpan -Hours 1); "
-        f"$principal = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" "
-        f"-RunLevel Highest -LogonType Interactive; "
-        f"Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger "
-        f"-Settings $settings -Principal $principal -Force | Out-Null"
-    )
-    _run_powershell(script)
-    print(f"Daily task registered for {args.time} (runs elevated, no prompt).")
+    PLATFORM.register_schedule(args.time)
     return EXIT_OK
 
 
