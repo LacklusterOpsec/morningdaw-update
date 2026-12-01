@@ -116,43 +116,71 @@ def test_zip_name() -> None:
     fallback = m.save_zip_name("1.7.7", "3621054", None)
     assert fallback.name == "MorningDAW-1.7.7-build3621054-Windows.zip"
 
-def test_rollback_refuses_a_version_it_does_not_have() -> None:
+def test_rollback_matches_by_version_not_substring() -> None:
     with app_dir() as tmp:
         installers = tmp / "installers"
         installers.mkdir()
         older = time.time() - 200
+        # oldest first, so the newest by mtime is 1.8.1
         for index, name in enumerate(
             (
-                "MorningDAW-1.8.0-build-0-Windows-x64.zip",
-                "MorningDAW-1.8.1-build-1-Windows-x64.zip",
+                "MorningDAW-1.7.7-build-7-Windows-x64.zip",
+                "MorningDAW-1.8.0-build-8-Windows-x64.zip",
+                "MorningDAW-1.8.1-build-9-Windows-x64.zip",
             )
         ):
             path = installers / name
             path.write_bytes(b"PK")
             os.utime(path, (older + index, older + index))
+
         seen: list[str] = []
 
         def fake_install_zip(path, state, force=False):
             seen.append(Path(path).name)
             return m.EXIT_UPDATED
 
+        def rollback(*argv):
+            return m.cmd_rollback(m.build_parser().parse_args(["rollback", *argv]))
+
         with patched(INSTALLER_DIR=installers, install_zip=fake_install_zip):
+            # exact version
+            assert rollback("--version", "1.8.0") == m.EXIT_UPDATED
+            assert seen[-1] == "MorningDAW-1.8.0-build-8-Windows-x64.zip"
+
+            # a range with one hit is fine
+            assert rollback("--version", "1.7") == m.EXIT_UPDATED
+            assert seen[-1] == "MorningDAW-1.7.7-build-7-Windows-x64.zip"
+
+            # a range with two hits refuses instead of guessing
             try:
-                m.cmd_rollback(m.build_parser().parse_args(["rollback", "--version", "1.7.5"]))
+                rollback("--version", "1.8")
+            except m.UpdaterError as exc:
+                assert "ambiguous" in str(exc)
+                assert "1.8.0" in str(exc) and "1.8.1" in str(exc)
+            else:
+                raise AssertionError("an ambiguous version picked one silently")
+
+            # an absent version refuses
+            try:
+                rollback("--version", "1.9.9")
             except m.UpdaterError as exc:
                 assert "no kept installer matches" in str(exc)
             else:
-                raise AssertionError("an absent version silently rolled back to something else")
+                raise AssertionError("an absent version rolled back to something else")
 
-            assert m.cmd_rollback(
-                m.build_parser().parse_args(["rollback", "--version", "1.8.0"])
-            ) == m.EXIT_UPDATED
-            assert m.cmd_rollback(m.build_parser().parse_args(["rollback"])) == m.EXIT_UPDATED
+            # no argument and the explicit keyword both mean newest
+            assert rollback() == m.EXIT_UPDATED
+            assert seen[-1] == "MorningDAW-1.8.1-build-9-Windows-x64.zip"
+            assert rollback("--version", "latest") == m.EXIT_UPDATED
+            assert seen[-1] == "MorningDAW-1.8.1-build-9-Windows-x64.zip"
 
-        assert seen == [
-            "MorningDAW-1.8.0-build-0-Windows-x64.zip",
-            "MorningDAW-1.8.1-build-1-Windows-x64.zip",
-        ]
+            # nonsense is rejected rather than matching everything
+            try:
+                rollback("--version", "banana")
+            except m.UpdaterError as exc:
+                assert "must look like" in str(exc)
+            else:
+                raise AssertionError("a non-version string was accepted")
 
 def test_verify_zip_checks_a_tar_xz_payload() -> None:
     import hashlib as _hashlib

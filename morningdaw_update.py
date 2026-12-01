@@ -1528,20 +1528,45 @@ def cmd_install(args: argparse.Namespace) -> int:
     return install_zip(zip_path, state, force=args.force)
 
 
+
+def _zip_version(name: str) -> str | None:
+    match = re.search(r"MorningDAW-(\d+(?:\.\d+)+)", name)
+    return match.group(1) if match else None
+
+
+def _rollback_matches(zips: list[Path], wanted: str) -> list[Path]:
+    """Zips whose version matches the wanted one, by version component.
+
+    "1.8" matches 1.8.0 and 1.8.1 (caller reports the ambiguity), "1.8.1" matches
+    only itself, and a name without a version never matches anything.
+    """
+    parts = version_tuple(wanted)
+    if not parts:
+        raise UpdaterError(f"--version must look like 1.8.1, got {wanted!r}")
+    return [
+        z for z in zips if version_tuple(_zip_version(z.name) or "")[: len(parts)] == parts
+    ]
+
 def cmd_rollback(args: argparse.Namespace) -> int:
     if not INSTALLER_DIR.exists():
         raise UpdaterError("no kept installers")
     zips = sorted(INSTALLER_DIR.glob("*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not zips:
         raise UpdaterError("no kept installers")
-    if args.version:
-        matching = [z for z in zips if args.version in z.name]
-        if not matching:
-            kept = ", ".join(z.name for z in zips)
-            raise UpdaterError(f"no kept installer matches {args.version!r}; kept: {kept}")
-        target = matching[0]
-    else:
+
+    wanted = (args.version or "").strip()
+    if wanted.lower() in ("", "latest", "newest"):
         target = zips[0]
+    else:
+        matches = _rollback_matches(zips, wanted)
+        if not matches:
+            kept = ", ".join(z.name for z in zips)
+            raise UpdaterError(f"no kept installer matches {wanted!r}; kept: {kept}")
+        if len(matches) > 1:
+            names = ", ".join(z.name for z in matches)
+            raise UpdaterError(f"{wanted!r} is ambiguous; be more specific: {names}")
+        target = matches[0]
+
     state = State.load()
     print(f"Rolling back with {target.name}")
     return install_zip(target, state, force=True)
@@ -1665,7 +1690,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_install)
 
     p = sub.add_parser("rollback", help="reinstall a kept zip")
-    p.add_argument("--version", help="version substring to pick")
+    p.add_argument("--version", help="version to reinstall, or 'latest' (the default)")
     p.set_defaults(func=cmd_rollback)
 
     p = sub.add_parser("status", help="show state")
