@@ -7,4 +7,5 @@
 - The schedule wrapper forwards `%*` only; the task passes `run --quiet`. Hardcoding the args in both places fails with argparse exit 2.
 - WSL has no Secret Service and no notify-send; keyring needs a plaintext backend there and `login` cannot be exercised. `uv` is only on PATH in `bash -lc`, not `bash -c`.
 - The public feed carries no build number; the filename in the user library does.
+- `rollback` matched `--version` as a substring and fell back to the newest zip when nothing matched; it now compares version components, refuses ambiguity, and refuses an implicit newest that is older than `state.latest_version`. Explicit versions remain allowed (that is the point of a rollback).
 - `verify_zip` used to match only `.exe`/`.zip` targets, so every Linux `.tar.xz` download failed verification and the install was refused. `_checksum_targets` now prefers the file whose name matches the checksum's stem, else any payload-shaped suffix.

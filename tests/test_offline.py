@@ -182,6 +182,45 @@ def test_rollback_matches_by_version_not_substring() -> None:
             else:
                 raise AssertionError("a non-version string was accepted")
 
+def test_rollback_refuses_a_stale_newest() -> None:
+    with app_dir() as tmp:
+        installers = tmp / "installers"
+        installers.mkdir()
+        newest = installers / "MorningDAW-1.8.1-build-9-Windows-x64.zip"
+        older = installers / "MorningDAW-1.7.7-build-7-Windows-x64.zip"
+        newest.write_bytes(b"PK")
+        older.write_bytes(b"PK")
+        os.utime(older, (time.time() - 200, time.time() - 200))
+
+        seen: list[str] = []
+
+        def fake_install_zip(path, state, force=False):
+            seen.append(Path(path).name)
+            return m.EXIT_UPDATED
+
+        m.State(latest_version="1.9.0").save()
+        with patched(INSTALLER_DIR=installers, install_zip=fake_install_zip):
+            # implicit newest is behind the published build: refuse
+            try:
+                m.cmd_rollback(m.build_parser().parse_args(["rollback"]))
+            except m.UpdaterError as exc:
+                assert "1.8.1" in str(exc) and "1.9.0" in str(exc)
+            else:
+                raise AssertionError("a stale newest was rolled back to silently")
+
+            # naming an older build is a deliberate choice and stays allowed
+            assert m.cmd_rollback(
+                m.build_parser().parse_args(["rollback", "--version", "1.7.7"])
+            ) == m.EXIT_UPDATED
+            assert seen == ["MorningDAW-1.7.7-build-7-Windows-x64.zip"]
+
+            # once the kept newest is the known latest, the implicit path works
+            m.State(latest_version="1.8.1").save()
+            assert m.cmd_rollback(
+                m.build_parser().parse_args(["rollback", "--version", "latest"])
+            ) == m.EXIT_UPDATED
+            assert seen[-1] == "MorningDAW-1.8.1-build-9-Windows-x64.zip"
+
 def test_verify_zip_checks_a_tar_xz_payload() -> None:
     import hashlib as _hashlib
 

@@ -1554,20 +1554,27 @@ def cmd_rollback(args: argparse.Namespace) -> int:
     if not zips:
         raise UpdaterError("no kept installers")
 
+    state = State.load()
     wanted = (args.version or "").strip()
     if wanted.lower() in ("", "latest", "newest"):
         target = zips[0]
+        kept = _zip_version(target.name)
+        known = state.latest_version
+        if kept and known and version_newer(known, kept):
+            raise UpdaterError(
+                f"the newest kept installer is {kept} but {known} is available; "
+                "run `run` to fetch it, or pass --version to roll back deliberately"
+            )
     else:
         matches = _rollback_matches(zips, wanted)
         if not matches:
-            kept = ", ".join(z.name for z in zips)
-            raise UpdaterError(f"no kept installer matches {wanted!r}; kept: {kept}")
+            kept_names = ", ".join(z.name for z in zips)
+            raise UpdaterError(f"no kept installer matches {wanted!r}; kept: {kept_names}")
         if len(matches) > 1:
             names = ", ".join(z.name for z in matches)
             raise UpdaterError(f"{wanted!r} is ambiguous; be more specific: {names}")
         target = matches[0]
 
-    state = State.load()
     print(f"Rolling back with {target.name}")
     return install_zip(target, state, force=True)
 

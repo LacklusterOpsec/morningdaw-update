@@ -59,7 +59,7 @@ manage.
 | `login` | Store email + password in the OS keychain. Run once. |
 | `run` | The daily job: check, sign in, download, verify, install. |
 | `install` | Install a zip you already downloaded. |
-| `rollback` | Reinstall a kept installer: the newest (default, or `--version latest`), or the one matching `--version`. |
+| `rollback` | Reinstall a kept installer: the newest (default, or `--version latest`), or the one matching `--version`. Refuses when the newest kept build is older than the published one — run `run` first, or name a version. |
 | `status` | Show installed, latest, pending, account, health, last error. |
 | `schedule` | Register the daily run: a Windows scheduled task, or a systemd user timer on Linux. |
 | `tui` | Interactive control panel. |
