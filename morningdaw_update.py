@@ -66,9 +66,12 @@ import tempfile
 import time
 import zipfile
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # imported lazily in the functions that use it
+    import httpx
 
 # --------------------------------------------------------------------------
 # constants
@@ -187,7 +190,7 @@ class State:
     history: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
-    def load(cls) -> "State":
+    def load(cls) -> State:
         if not STATE_FILE.exists():
             return cls()
         try:
@@ -210,7 +213,7 @@ class State:
 
 
 def now_iso() -> str:
-    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    return datetime.now(UTC).astimezone().isoformat(timespec="seconds")
 
 
 # --------------------------------------------------------------------------
@@ -258,7 +261,7 @@ def _parse_iso(value: str | None) -> datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
@@ -268,7 +271,7 @@ def _fingerprint(kind: str, detail: str | None = None) -> str:
 
 def assess_health(state: State, now: datetime | None = None) -> Health:
     """Judge the last run. Never guesses and never notifies; callers decide."""
-    now = now or datetime.now(timezone.utc).astimezone()
+    now = now or datetime.now(UTC).astimezone()
     stale_days = _env_int("MORNINGDAW_STALE_DAYS", DEFAULT_STALE_DAYS)
 
     if state.consecutive_failures > 0:
@@ -419,7 +422,7 @@ def maybe_notify(
     same_failure = health.fingerprint == state.last_notified_fingerprint
     if same_failure and last_at is not None:
         quiet_until = last_at + timedelta(days=remind_days)
-        if datetime.now(timezone.utc).astimezone() < quiet_until:
+        if datetime.now(UTC).astimezone() < quiet_until:
             log.info("already told about this failure; staying quiet until %s", quiet_until)
             return False
 
@@ -554,7 +557,7 @@ def _reg_value(key: Any, name: str) -> str | None:
 # --------------------------------------------------------------------------
 
 
-def _client() -> "httpx.Client":
+def _client() -> httpx.Client:
     import httpx
 
     return httpx.Client(
@@ -564,7 +567,7 @@ def _client() -> "httpx.Client":
     )
 
 
-def _request(client: "httpx.Client", method: str, url: str, **kwargs: Any) -> "httpx.Response":
+def _request(client: httpx.Client, method: str, url: str, **kwargs: Any) -> httpx.Response:
     """Request with a small retry loop that honours Retry-After."""
     import httpx
 
@@ -586,7 +589,7 @@ def _request(client: "httpx.Client", method: str, url: str, **kwargs: Any) -> "h
     raise UpdaterError(f"request failed after retries: {last}")
 
 
-def _retry_after(response: "httpx.Response", default: int) -> int:
+def _retry_after(response: httpx.Response, default: int) -> int:
     value = response.headers.get("retry-after", "")
     try:
         return max(1, min(60, int(value)))
@@ -599,7 +602,7 @@ def _form(fields: dict[str, str]) -> dict[str, Any]:
     return {"files": {k: (None, v) for k, v in fields.items()}}
 
 
-def _json_body(response: "httpx.Response") -> dict[str, Any]:
+def _json_body(response: httpx.Response) -> dict[str, Any]:
     """The backend answers JSON with a text/html content type."""
     text = response.text.strip()
     if not text.startswith("{"):
@@ -621,7 +624,7 @@ def fetch_feed(force: bool = False) -> dict[str, Any]:
         try:
             cached = json.loads(FEED_CACHE.read_text(encoding="utf-8"))
             fetched = datetime.fromisoformat(cached["_fetched_at"])
-            if datetime.now(timezone.utc) - fetched < FEED_TTL:
+            if datetime.now(UTC) - fetched < FEED_TTL:
                 return cached
         except (OSError, KeyError, ValueError):
             pass
@@ -631,7 +634,7 @@ def fetch_feed(force: bool = False) -> dict[str, Any]:
     if response.status_code != 200:
         raise UpdaterError(f"feed returned HTTP {response.status_code}")
     payload = _json_body(response)
-    payload["_fetched_at"] = datetime.now(timezone.utc).isoformat()
+    payload["_fetched_at"] = datetime.now(UTC).isoformat()
     APP_DIR.mkdir(parents=True, exist_ok=True)
     FEED_CACHE.write_text(json.dumps(payload), encoding="utf-8")
     return payload
@@ -931,7 +934,9 @@ def verify_zip(path: Path) -> dict[str, Any]:
                 if not match:
                     continue
                 expected = match.group(1).lower()
-                targets = [n for n in names if n.lower().endswith((".exe", ".zip"))]
+                targets = _checksum_targets(name, names)
+                if not targets:
+                    continue
                 for target in targets:
                     actual = hashlib.sha256(archive.read(target)).hexdigest()
                     if actual == expected:
@@ -939,11 +944,29 @@ def verify_zip(path: Path) -> dict[str, Any]:
                         result["notes"].append(f"{target} matches {name}")
                         return result
                 result["checksum_ok"] = False
-                result["notes"].append(f"{name} does not match the installer")
+                result["notes"].append(f"{name} does not match {', '.join(targets)}")
                 return result
     except zipfile.BadZipFile as exc:
         raise UpdaterError(f"not a valid zip: {exc}") from exc
     return result
+
+def _checksum_targets(checksum_name: str, names: list[str]) -> list[str]:
+    """What a checksum file describes: its own stem, else any payload-shaped entry.
+
+    Linux payloads are tar.xz, macOS payloads are .pkg; matching only .exe and
+    .zip made every non-Windows download fail verification.
+    """
+    for suffix in (".sha256sum", ".sha256", ".txt"):
+        if checksum_name.lower().endswith(suffix):
+            stem = checksum_name[: -len(suffix)]
+            if stem in names:
+                return [stem]
+            break
+    return [
+        n
+        for n in names
+        if n.lower().endswith((".exe", ".zip", ".tar.xz", ".tar.gz", ".pkg", ".dmg"))
+    ]
 
 
 # --------------------------------------------------------------------------

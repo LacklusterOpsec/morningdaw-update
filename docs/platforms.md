@@ -26,11 +26,12 @@ a message naming the platform. Nothing falls back to another platform's build.
 
 - **Windows** — reference implementation, verified end to end (install, elevation
   refusal, scheduling, notifications).
-- **Linux** — implemented and verified on Ubuntu (WSL) against the real 1.8.1
-  payload: unpack, replace, `chmod`, symlink, `--version` detection, systemd user
-  timer, and the unhealthy path (exit `30`, notification attempted). Not verified:
-  a full `login`/`run` on a desktop session, because WSL has no Secret Service bus;
-  credential storage was exercised with a plaintext keyring backend instead.
+- **Linux** — verified end to end on Ubuntu (WSL) against the real 1.8.1 payload:
+  `login` (Secret Service via `dbus-run-session`), download, checksum, install to
+  `~/Applications/MorningDAW`, `--version` detection, `run` exiting `10`, health
+  healthy, plus the unhealthy path (exit `30`, notification attempted) and the
+  systemd user timer. `notify-send` is absent in WSL and degrades to the log;
+  a desktop distribution has it.
 - **macOS** — deliberately absent. The payload is a `.pkg` needing root and
   `os-version min="12.0"`; see `openspec/changes/support-macos-and-linux/design.md`
   for the deferred decision and the two no-Apple-key paths.

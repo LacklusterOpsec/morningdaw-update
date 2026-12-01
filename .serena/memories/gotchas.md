@@ -7,3 +7,4 @@
 - The schedule wrapper forwards `%*` only; the task passes `run --quiet`. Hardcoding the args in both places fails with argparse exit 2.
 - WSL has no Secret Service and no notify-send; keyring needs a plaintext backend there and `login` cannot be exercised. `uv` is only on PATH in `bash -lc`, not `bash -c`.
 - The public feed carries no build number; the filename in the user library does.
+- `verify_zip` used to match only `.exe`/`.zip` targets, so every Linux `.tar.xz` download failed verification and the install was refused. `_checksum_targets` now prefers the file whose name matches the checksum's stem, else any payload-shaped suffix.

@@ -116,16 +116,35 @@ def test_zip_name() -> None:
     fallback = m.save_zip_name("1.7.7", "3621054", None)
     assert fallback.name == "MorningDAW-1.7.7-build3621054-Windows.zip"
 
+def test_verify_zip_checks_a_tar_xz_payload() -> None:
+    import hashlib as _hashlib
+
+    payload = b"pretend tar.xz bytes"
+    digest = _hashlib.sha256(payload).hexdigest()
+    name = "MorningDAW-1.9.0-Linux-x86_64.tar.xz"
+    with tempfile.TemporaryDirectory() as tmp:
+        good = Path(tmp) / "linux.zip"
+        with zipfile.ZipFile(good, "w") as z:
+            z.writestr(name, payload)
+            z.writestr(name + ".sha256", digest + "\n")
+        assert m.verify_zip(good)["checksum_ok"] is True
+
+        bad = Path(tmp) / "bad.zip"
+        with zipfile.ZipFile(bad, "w") as z:
+            z.writestr(name, b"different bytes")
+            z.writestr(name + ".sha256", digest + "\n")
+        assert m.verify_zip(bad)["checksum_ok"] is False
+
 
 # --- run-health (add-failure-notification) -------------------------------
 
 import contextlib  # noqa: E402
 import logging  # noqa: E402
 import os  # noqa: E402
+import tarfile  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
-import tarfile  # noqa: E402
-from datetime import datetime, timedelta, timezone  # noqa: E402
+from datetime import UTC, datetime, timedelta  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -230,7 +249,7 @@ def test_record_outcome_all_exit_codes() -> None:
 
 
 def test_assess_health_cases() -> None:
-    now = datetime.now(timezone.utc).astimezone()
+    now = datetime.now(UTC).astimezone()
     fresh = m.State(last_success=now.isoformat(), last_run=now.isoformat())
     assert m.assess_health(fresh, now).ok
 
@@ -284,7 +303,7 @@ def test_maybe_notify_policy() -> None:
     assert len(delivered) == 2
 
     # the same failure comes back once the reminder interval elapses
-    now = datetime.now(timezone.utc).astimezone()
+    now = datetime.now(UTC).astimezone()
     aged = m.State(
         consecutive_failures=1,
         last_error="login failed: WrongCredentials",
@@ -380,7 +399,6 @@ def test_cmd_run_reports_codes_and_records_outcomes() -> None:
 
         # up to date -> EXIT_OK and a fresh success timestamp
         with patched(**{**common, "read_installed": lambda: {"version": "1.9.0", "build": None, "location": "", "uninstall": None}}):
-            state = m.State(last_success=None)
             m.STATE_FILE.write_text("{}", encoding="utf-8")
             assert m.cmd_run(_run_args()) == m.EXIT_OK
             assert m.State.load().last_success is not None
@@ -551,7 +569,7 @@ def test_gui_status_lines_report_the_same_facts() -> None:
     if gui is None:
         return
 
-    now = datetime.now(timezone.utc).astimezone()
+    now = datetime.now(UTC).astimezone()
     state = m.State(
         installed_version="1.8.1",
         latest_version="1.9.0",
@@ -619,7 +637,7 @@ def test_gui_refresh_picks_up_a_state_change() -> None:
         "uninstall": None,
     }
     with app_dir():
-        now = datetime.now(timezone.utc).astimezone()
+        now = datetime.now(UTC).astimezone()
         state = m.State(installed_version="1.8.1", latest_version="1.8.1")
         state.last_success = now.isoformat()
         state.save()
