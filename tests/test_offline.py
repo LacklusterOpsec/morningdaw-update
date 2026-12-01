@@ -489,7 +489,7 @@ def test_install_zip_records_state_only_after_success() -> None:
         )
         with patched(
             is_running=lambda: False,
-            _installer_status=lambda *args: 0,
+            PLATFORM=types.SimpleNamespace(apply_payload=lambda work, timeout: None),
             read_installed=lambda: {
                 "version": "1.9.0",
                 "build": "1",
@@ -501,10 +501,16 @@ def test_install_zip_records_state_only_after_success() -> None:
         assert good.installed_version == "1.9.0"
         assert good.pending_version is None
 
+        def refuse(work, timeout):
+            raise m.UpdaterError(m._installer_failure(1))
+
         bad = m.State(
             installed_version="1.8.0", pending_version="1.9.0", latest_version="1.9.0"
         )
-        with patched(is_running=lambda: False, _installer_status=lambda *args: 1):
+        with patched(
+            is_running=lambda: False,
+            PLATFORM=types.SimpleNamespace(apply_payload=refuse),
+        ):
             try:
                 m.install_zip(zip_path, bad)
             except m.UpdaterError as exc:
@@ -516,9 +522,15 @@ def test_install_zip_records_state_only_after_success() -> None:
 
 
 def test_install_command_reports_failure_as_exit_error() -> None:
+    def refuse(work, timeout):
+        raise m.UpdaterError(m._installer_failure(2))
+
     with app_dir() as tmp:
         zip_path = _fake_installer_zip(tmp)
-        with patched(is_running=lambda: False, _installer_status=lambda *args: 2):
+        with patched(
+            is_running=lambda: False,
+            PLATFORM=types.SimpleNamespace(apply_payload=refuse),
+        ):
             assert m.main(["install", "--zip", str(zip_path)]) == m.EXIT_ERROR
 
 
