@@ -123,11 +123,25 @@ macOS is the riskiest third and the one that cannot be verified on this machine.
 None for Windows users. Phase (a) is a refactor with a green test suite before and
 after; if a phase is abandoned, the Windows path is unaffected.
 
-## Open Questions
+## Deferred decision: macOS
 
-**macOS elevation.** Unattended install needs root. The options are a privileged
-helper (SMJobBless or a LaunchDaemon, both requiring signing and notarization of
-this tool), or a LaunchAgent that prompts via `osascript` with administrator
-privileges (works, but is not unattended), or requiring the user to add a
-`sudoers` rule. This changes the deliverable, so it must be answered before phase
-(c) starts — not discovered during it.
+macOS is **not** being built now, and the reason is not technical difficulty —
+it is that the return does not justify the setup cost:
+
+- **No paid key is actually required for one machine.** A `.pkg` install needs
+  root, and there are two free paths: a root LaunchDaemon installed once with
+  `sudo` (runs the daily update as root, no signing involved), or a `sudoers`
+  rule for `installer -pkg`. Notarization is only needed to *distribute* a signed
+  helper to other machines, which this project has no reason to do. So the $99
+  Apple Developer membership is avoidable.
+- **What is not avoidable is a Mac.** Neither path can be verified from this
+  Windows box, and an unverifiable install path is exactly the kind of thing
+  that silently does the wrong thing — which is the failure mode this project
+  exists to remove.
+- **Phase B needs none of this.** Linux installs user-local with no elevation at
+  all, so it delivers a second platform without touching any of it.
+
+If macOS is ever revisited, start from the free paths above, not from a
+privileged helper. Until then the requirement "macOS package" in the spec stays
+unimplemented by design, and `platform_key()` must refuse `darwin` rather than
+attempt something untested.

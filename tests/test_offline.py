@@ -123,6 +123,7 @@ import contextlib  # noqa: E402
 import logging  # noqa: E402
 import os  # noqa: E402
 import tempfile  # noqa: E402
+import time  # noqa: E402
 from datetime import datetime, timedelta, timezone  # noqa: E402
 
 
@@ -161,14 +162,20 @@ def env(**values):
 
 @contextlib.contextmanager
 def patched(**attributes):
-    saved = {key: getattr(m, key) for key in attributes}
+    with patched_on(m, **attributes):
+        yield
+
+
+@contextlib.contextmanager
+def patched_on(module, **attributes):
+    saved = {key: getattr(module, key) for key in attributes}
     for key, value in attributes.items():
-        setattr(m, key, value)
+        setattr(module, key, value)
     try:
         yield
     finally:
         for key, value in saved.items():
-            setattr(m, key, value)
+            setattr(module, key, value)
 
 
 def _collector():
@@ -547,6 +554,124 @@ def test_gui_module_cannot_mutate_anything() -> None:
     )
     for forbidden in ("State.save", "sign_in(", "download_installer(", "install_zip("):
         assert forbidden not in source, f"the read-only window calls {forbidden}"
+
+
+class _FakeRelease:
+    def __init__(self, version: str) -> None:
+        self.version = version
+        self.display = version
+        self.notes = "- a note from the release"
+
+
+def _pump_gui(window, seconds: float = 5.0, until=None) -> bool:
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        window.update()
+        time.sleep(0.02)
+        if until is not None and until():
+            return True
+    return until() if until is not None else True
+
+
+def _gui_window(module):
+    window = module.UpdaterWindow()
+    window.withdraw()
+    return window
+
+
+def _log_text(window) -> str:
+    return window._log.get("1.0", "end")
+
+
+def test_gui_refresh_picks_up_a_state_change() -> None:
+    import morningdaw_gui as gui
+
+    installed_stub = lambda: {  # noqa: E731
+        "version": "1.8.1",
+        "build": None,
+        "location": "",
+        "uninstall": None,
+    }
+    with app_dir():
+        now = datetime.now(timezone.utc).astimezone()
+        state = m.State(installed_version="1.8.1", latest_version="1.8.1")
+        state.last_success = now.isoformat()
+        state.save()
+
+        with patched_on(gui, REFRESH_MS=80), patched(
+            read_installed=installed_stub, is_running=lambda: False
+        ):
+            window = _gui_window(gui)
+            try:
+                assert "healthy" in window._vars["Health"].get()
+                state.last_success = (now - timedelta(days=9)).isoformat()
+                state.save()
+                assert _pump_gui(
+                    window, 2.0, until=lambda: "unhealthy" in window._vars["Health"].get()
+                )
+                assert "unhealthy" in window._vars["Health"].get()
+            finally:
+                window.destroy()
+
+
+def test_gui_check_reports_current_and_available() -> None:
+    import morningdaw_gui as gui
+
+    def window_for(installed: str):
+        return patched(
+            read_installed=lambda: {
+                "version": installed,
+                "build": None,
+                "location": "",
+                "uninstall": None,
+            },
+            fetch_feed=lambda force=False: {},
+            latest_release=lambda feed: _FakeRelease("1.9.0"),
+        )
+
+    with app_dir():
+        with patched_on(gui, REFRESH_MS=60000), patched(is_running=lambda: False):
+            window = _gui_window(gui)
+            try:
+                with window_for("1.9.0"):
+                    window.start_check()
+                    assert _pump_gui(window, 5.0, until=lambda: not window._busy)
+                assert "Up to date (1.9.0)" in _log_text(window)
+
+                with window_for("1.8.1"):
+                    window.start_check()
+                    assert _pump_gui(window, 5.0, until=lambda: not window._busy)
+                assert "Update available: 1.8.1" in _log_text(window)
+            finally:
+                window.destroy()
+
+
+def test_gui_check_failure_is_reported_without_a_dialog() -> None:
+    import morningdaw_gui as gui
+
+    def broken(force=False):
+        raise RuntimeError("simulated network failure")
+
+    with app_dir():
+        with patched_on(gui, REFRESH_MS=60000), patched(is_running=lambda: False):
+            window = _gui_window(gui)
+            try:
+                with patched(fetch_feed=broken):
+                    window.start_check()
+                    assert _pump_gui(window, 5.0, until=lambda: not window._busy)
+                assert "Check failed: simulated network failure" in _log_text(window)
+                assert window.winfo_exists()
+            finally:
+                window.destroy()
+
+
+def test_gui_single_instance_guard() -> None:
+    import morningdaw_gui as gui
+
+    if sys.platform != "win32":
+        return
+    assert gui.acquire_mutex() is True
+    assert gui.acquire_mutex() is False
 
 
 def main() -> int:

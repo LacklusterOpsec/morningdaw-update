@@ -18,14 +18,19 @@
 - [ ] 2.6 Run the whole cycle in a clean Linux VM: `login`, `check`, `run`, verify the install, confirm the health verdict and exit codes; record what differed from Windows in `docs/platforms.md`
 - [ ] 2.7 Add a CI job that runs the offline suite on Linux; verify it passes with the platform fakes
 
-## 3. Phase C — macOS
+## 3. Phase C — macOS (deferred, not tracked)
 
-- [ ] 3.1 Resolve the elevation question in `design.md` with a decision, then implement macOS `install` accordingly (package signature check, sha256, `installer -pkg`); verify a real install succeeds and a declined elevation is reported as a failure
-- [ ] 3.2 Implement macOS `installed_version` from the installed app's `Info.plist`; verify it matches the build that was installed
-- [ ] 3.3 Implement macOS `is_running` with `pgrep`; verify with the app open and closed
-- [ ] 3.4 Implement `schedule`/`unschedule` as a LaunchAgent with `StartCalendarInterval`; verify `launchctl print` shows it and removal leaves nothing behind
-- [ ] 3.5 Implement macOS `notify` with `osascript`, falling back to the log; verify the notification appears and the fallback logs
-- [ ] 3.6 Run the whole cycle on real macOS hardware: `login`, `check`, `run`, verify the install, health verdict and exit codes; record differences in `docs/platforms.md`
+Not part of this change's tracked work. Kept here so the research is not lost;
+see `design.md` → "Deferred decision: macOS".
+
+- Free path 1: a root LaunchDaemon in `/Library/LaunchDaemons`, installed once
+  with `sudo`, running the updater as root on a calendar trigger. No signing, no
+  Apple membership.
+- Free path 2: a `sudoers` rule scoped to `installer -pkg`, with the LaunchAgent
+  still running as the user.
+- Both need a real Mac to verify; neither is verifiable from Windows.
+- `platform_key()` must refuse `darwin` until one of them is implemented and
+  tested.
 
 ## 4. Closing
 

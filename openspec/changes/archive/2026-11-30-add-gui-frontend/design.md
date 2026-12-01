@@ -47,11 +47,14 @@ job because the engine seam is already the only coupling.
 window only assigns them to `StringVar`s; tests assert on the strings. This is the
 same trick `cmd_status` plays with its table, without dragging Rich into a GUI.
 
-**3. Network work runs on a worker thread and posts back with `after`.**
-Tkinter is single-threaded; calling widget methods from a worker is undefined. The
-worker returns through `self.after(0, apply_result)`. The check and changelog
-share one `threading.Thread` each, guarded by a busy flag so a second click
-cannot start a second request.
+**3. Network work runs on a worker thread and hands results back through a queue.**
+Tkinter is single-threaded, so widget methods must not be called from a worker.
+Calling `after()` from a worker is equally unsafe: with the main loop not
+pumping it raises `RuntimeError: main thread is not in main loop`, and even with
+a loop it is not a documented thread-safe path. Workers therefore put callables
+on a `queue.Queue`, and the UI thread drains it every 100 ms via
+`after(100, _poll_results)` — the pump stays on the main thread, where Tk
+expects it.
 
 **4. Single instance via a named Windows mutex.**
 `CreateMutexW(NULL, True, "Local\\morningdaw-update-gui")`, then

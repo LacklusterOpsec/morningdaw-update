@@ -33,14 +33,15 @@ seams, not the architecture.
 - Linux: install by unpacking the portable directory (user-local, no root),
   schedule with a systemd user timer, notify with `notify-send` falling back to
   the log.
-- macOS: install the `.pkg`, schedule with a LaunchAgent, notify with `osascript`.
+- macOS: **deferred.** The payload shape and the free (no-Apple-key) elevation
+  options are recorded in `design.md`; no macOS phase will be applied for now.
+  There is no Mac here to verify against, and a notarized helper would need a paid
+  Apple Developer membership this project is not buying.
 - Windows behaviour is unchanged; the current code becomes the reference
   implementation behind the seam.
 - Docs and CI gain a platform matrix.
-- **Not** included: a macOS privileged helper, signed/notarized builds of this
-  tool itself, a tray app, or changing what the Windows path does. The macOS
-  elevation strategy is the one open decision, and it is described in
-  `design.md` rather than guessed at here.
+- **Not** included: a macOS phase (deferred), a tray app, signed/notarized builds
+  of this tool, or changing what the Windows path does.
 
 ## Capabilities
 
