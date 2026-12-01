@@ -1339,6 +1339,12 @@ def cmd_tui(args: argparse.Namespace) -> int:
     return run_tui()
 
 
+def cmd_gui(args: argparse.Namespace) -> int:
+    from morningdaw_gui import main as gui_main
+
+    return gui_main(["--selftest"] if args.selftest else [])
+
+
 # --------------------------------------------------------------------------
 # cli
 # --------------------------------------------------------------------------
@@ -1390,6 +1396,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("tui", help="interactive terminal UI")
     p.set_defaults(func=cmd_tui)
+
+    p = sub.add_parser("gui", help="open the desktop window (read-only)")
+    p.add_argument("--selftest", action="store_true", help="print one status reading and exit")
+    p.set_defaults(func=cmd_gui)
 
     return parser
 

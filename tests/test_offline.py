@@ -514,6 +514,41 @@ def test_install_command_reports_failure_as_exit_error() -> None:
             assert m.main(["install", "--zip", str(zip_path)]) == m.EXIT_ERROR
 
 
+# --- gui-frontend (add-gui-frontend) -------------------------------------
+
+
+def test_gui_status_lines_report_the_same_facts() -> None:
+    import morningdaw_gui as gui
+
+    now = datetime.now(timezone.utc).astimezone()
+    state = m.State(
+        installed_version="1.8.1",
+        latest_version="1.9.0",
+        pending_version=None,
+        email="someone@example.com",
+        last_success=now.isoformat(),
+    )
+    health = m.assess_health(state, now)
+    lines = dict(gui.status_lines(state, {"version": "1.8.1"}, False, health))
+
+    assert lines["Installed"] == "1.8.1"
+    assert lines["Newest known"] == "1.9.0"
+    assert lines["Pending install"] == "none"
+    assert lines["MorningDAW"] == "not running"
+    assert lines["Account"] == "someone@example.com"
+    assert "healthy" in lines["Health"]
+    assert lines["Failed runs"] == "0"
+    assert set(lines) == set(gui.FIELDS)
+
+
+def test_gui_module_cannot_mutate_anything() -> None:
+    source = (Path(__file__).resolve().parent.parent / "morningdaw_gui.py").read_text(
+        encoding="utf-8"
+    )
+    for forbidden in ("State.save", "sign_in(", "download_installer(", "install_zip("):
+        assert forbidden not in source, f"the read-only window calls {forbidden}"
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:

@@ -49,9 +49,29 @@ manage.
 | `status` | Show installed, latest, pending, account, last error. |
 | `schedule` | Register the daily Windows task (elevated, no UAC prompt). |
 | `tui` | Interactive control panel. |
+| `gui` | Read-only desktop window: status, check, changelog. |
 
 Exit codes: `0` up to date, `10` installed, `20` deferred (DAW running),
 `30` error, `40` needs a 2FA code.
+
+## Using the window
+
+```powershell
+uv run --script morningdaw_update.py gui
+```
+
+A read-only window: installed vs. newest version, pending install, whether
+MorningDAW is running, the signed-in account, the health verdict and the last
+successful run, plus **Check for updates** and **Changelog**.
+
+It deliberately cannot install, download, sign in, or change the task. That keeps
+it safe to leave open next to the 03:00 job — it reads the same `state.json` and
+never writes it. Installing from the window is a separate change, not a missing
+button.
+
+Only one window runs per session; launching a second says one is already open and
+exits. Started from a terminal it keeps a console window attached — hiding that
+needs `pythonw` or packaging, which isn't done.
 
 ## Scheduling
 
