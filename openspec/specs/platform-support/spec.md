@@ -1,4 +1,4 @@
-# Spec Delta
+# platform-support Specification
 
 ## Purpose
 
@@ -6,7 +6,7 @@ Lets the updater keep MorningDAW current on macOS and Linux, using each
 platform's own way of finding a version, applying a build, scheduling work and
 telling the owner when something breaks.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: The build is chosen for the platform in use
 
@@ -44,9 +44,9 @@ such source exists.
 
 ### Requirement: Each payload shape is applied by its own method
 
-The updater SHALL apply a build according to its shape — a vendor installer, a
-portable directory, or a package — after verifying its integrity, and SHALL use
-the same success and failure contract on every platform.
+The updater SHALL apply a build according to its shape — a vendor installer or a
+portable directory — after verifying its integrity, and SHALL use the same
+success and failure contract on every platform.
 
 #### Scenario: Windows installer
 - **WHEN** the payload is a vendor installer executable
@@ -56,11 +56,6 @@ the same success and failure contract on every platform.
 - **WHEN** the payload is a directory archive
 - **THEN** it is unpacked into the install location and the previous copy is not
   left half-replaced
-
-#### Scenario: macOS package
-- **WHEN** the payload is a macOS installer package
-- **THEN** it is installed through the system installer and a refusal or failure
-  is reported as a failure, not as installed
 
 #### Scenario: Corrupt download
 - **WHEN** the payload fails integrity verification

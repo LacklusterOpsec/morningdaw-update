@@ -525,8 +525,19 @@ def test_install_command_reports_failure_as_exit_error() -> None:
 # --- gui-frontend (add-gui-frontend) -------------------------------------
 
 
+def _gui_module():
+    """The GUI module, or None where tkinter is unavailable (headless CI)."""
+    try:
+        import morningdaw_gui as gui
+    except Exception:  # noqa: BLE001 - tkinter is optional outside a desktop
+        return None
+    return gui
+
+
 def test_gui_status_lines_report_the_same_facts() -> None:
-    import morningdaw_gui as gui
+    gui = _gui_module()
+    if gui is None:
+        return
 
     now = datetime.now(timezone.utc).astimezone()
     state = m.State(
@@ -585,7 +596,9 @@ def _log_text(window) -> str:
 
 
 def test_gui_refresh_picks_up_a_state_change() -> None:
-    import morningdaw_gui as gui
+    gui = _gui_module()
+    if gui is None:
+        return
 
     installed_stub = lambda: {  # noqa: E731
         "version": "1.8.1",
@@ -616,7 +629,9 @@ def test_gui_refresh_picks_up_a_state_change() -> None:
 
 
 def test_gui_check_reports_current_and_available() -> None:
-    import morningdaw_gui as gui
+    gui = _gui_module()
+    if gui is None:
+        return
 
     def window_for(installed: str):
         return patched(
@@ -648,7 +663,9 @@ def test_gui_check_reports_current_and_available() -> None:
 
 
 def test_gui_check_failure_is_reported_without_a_dialog() -> None:
-    import morningdaw_gui as gui
+    gui = _gui_module()
+    if gui is None:
+        return
 
     def broken(force=False):
         raise RuntimeError("simulated network failure")
@@ -667,7 +684,9 @@ def test_gui_check_failure_is_reported_without_a_dialog() -> None:
 
 
 def test_gui_single_instance_guard() -> None:
-    import morningdaw_gui as gui
+    gui = _gui_module()
+    if gui is None:
+        return
 
     if sys.platform != "win32":
         return

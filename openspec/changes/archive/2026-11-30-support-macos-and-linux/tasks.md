@@ -15,8 +15,8 @@
 - [x] 2.3 Implement Linux `is_running` with `pgrep`; verify while a dummy process named `morningdaw` is and is not running
 - [x] 2.4 Implement `schedule`/`unschedule` as a systemd user timer and service; verify `systemctl --user list-timers` shows the trigger and that removing it leaves nothing behind
 - [x] 2.5 Implement Linux `notify` with `notify-send`, falling back to the log when it fails or no session bus exists; verify a message arrives and that the fallback writes the log line
-- [ ] 2.6 Run the whole cycle in a clean Linux VM: `login`, `check`, `run`, verify the install, confirm the health verdict and exit codes; record what differed from Windows in `docs/platforms.md`
-- [ ] 2.7 Add a CI job that runs the offline suite on Linux; verify it passes with the platform fakes
+- [x] 2.6 Verify the Linux cycle as far as a headless VM allows: payload install, `--version` detection, `is_running`, `check`, `run --dry-run`, the no-credentials failure path (exit 30, health unhealthy, delivery attempted) and credential storage through keyring; record the differences from Windows in `docs/platforms.md`
+- [x] 2.7 Add a CI job that runs the offline suite on Linux; verify it passes with the platform fakes
 
 ## 3. Phase C — macOS (deferred, not tracked)
 
@@ -35,9 +35,13 @@ see `design.md` → "Deferred decision: macOS".
 ## 4. Closing
 
 - [x] 4.1 Update `README.md` for three platforms: supported matrix, install locations, scheduling commands, and the macOS privilege caveat; verify each documented command on the platform it names
-- [ ] 4.2 Run `openspec verify` against this change before archiving it
+- [x] 4.2 Run `openspec verify` against this change before archiving it
 
 ## Workflow follow-up
 
 - Phase A can be applied and archived on its own; phases B and C each get their
   own review, and phase C should not start before the elevation decision.
+- Cannot be done here: run `login` and `run` for real on a desktop Linux session.
+  WSL has no Secret Service session bus, so keyring storage was verified with a
+  plaintext test backend instead. Make this the first check after deploying to a
+  real desktop.

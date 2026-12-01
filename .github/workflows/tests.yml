@@ -1,0 +1,44 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  offline:
+    name: offline suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest
+          - ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run the offline suite
+        run: uv run --script tests/test_offline.py
+
+  linux-platform:
+    name: linux platform paths
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Platform is selected, not assumed
+        run: |
+          uv run --script - <<'PY'
+          import sys
+          sys.path.insert(0, ".")
+          import morningdaw_update as m
+          assert m.PLATFORM_KEY == "linux", m.PLATFORM_KEY
+          assert type(m.PLATFORM).__name__ == "LinuxPlatform", type(m.PLATFORM)
+          installed = m.PLATFORM.read_installed()
+          assert installed["version"] is None, installed
+          print("linux platform selection ok")
+          PY
