@@ -825,8 +825,11 @@ def test_gui_single_instance_guard() -> None:
 
     if sys.platform != "win32":
         return
-    assert gui.acquire_mutex() is True
-    assert gui.acquire_mutex() is False
+    # A real window may be open on this machine; use a private mutex name so the
+    # test measures the guard, not the developer's desktop.
+    with patched_on(gui, MUTEX_NAME=f"Local\\morningdaw-update-test-{os.getpid()}"):
+        assert gui.acquire_mutex() is True
+        assert gui.acquire_mutex() is False
 
 
 # --- platform-support phase A --------------------------------------------

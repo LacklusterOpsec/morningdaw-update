@@ -14,7 +14,8 @@ import queue
 import sys
 import threading
 import tkinter as tk
-from tkinter import scrolledtext, ttk
+from datetime import datetime
+from tkinter import ttk
 
 import morningdaw_update as engine
 
@@ -45,9 +46,26 @@ def status_lines(state, installed: dict, running: bool, health) -> list[tuple[st
         ("MorningDAW", "running" if running else "not running"),
         ("Account", state.email or "not signed in"),
         ("Health", f"{health.verdict} — {health.reason}"),
-        ("Last success", state.last_success or "never"),
+        ("Last success", _human_time(state.last_success)),
         ("Failed runs", str(state.consecutive_failures)),
     ]
+
+def _human_time(value: str | None) -> str:
+    """ISO timestamp -> '2026-11-30 19:42' in local time, or pass it through."""
+    if not value:
+        return "never"
+    try:
+        return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return value
+
+def _plain_text(line: str) -> str:
+    """Flatten the markdown the release feed uses into something a log can show."""
+    text = line.replace("**", "").replace("__", "").rstrip()
+    stripped = text.lstrip()
+    if stripped.startswith("* "):
+        return "• " + stripped[2:]
+    return text
 
 
 def acquire_mutex() -> bool:
@@ -75,48 +93,194 @@ def _scale_for_dpi(root: tk.Tk) -> None:
 
 
 class UpdaterWindow(tk.Tk):
+    PALETTE = {
+        "bg": "#12151a",
+        "surface": "#1a1f27",
+        "surface_alt": "#232a35",
+        "border": "#2d3644",
+        "text": "#e7ecf3",
+        "muted": "#8f9bb0",
+        "accent": "#5aa9ff",
+        "accent_hover": "#7dbcff",
+        "ok": "#5fd38d",
+        "warn": "#ffbf69",
+        "bad": "#ff6b6b",
+    }
+
     def __init__(self) -> None:
         super().__init__()
         self.title("MorningDAW updater")
-        self.geometry("640x480")
-        self.minsize(540, 400)
+        self.geometry("820x800")
+        self.minsize(700, 560)
+        self.configure(bg=self.PALETTE["bg"])
         self._busy = False
         self._vars: dict[str, tk.StringVar] = {}
         self._results: queue.Queue = queue.Queue()
         _scale_for_dpi(self)
         self._build()
         self.refresh()
+        self.write("Ready — Check for updates to look for a newer build.", "info")
         self.after(REFRESH_MS, self._tick)
         self.after(100, self._poll_results)
 
     # -- layout ---------------------------------------------------------
 
     def _build(self) -> None:
-        frame = ttk.Frame(self, padding=12)
-        frame.pack(fill="both", expand=True)
+        p = self.PALETTE
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure(
+            "Accent.TButton",
+            background=p["accent"],
+            foreground="#08111c",
+            borderwidth=0,
+            focusthickness=0,
+            padding=(16, 8),
+            font=("Segoe UI", 10, "bold"),
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("active", p["accent_hover"]), ("disabled", p["surface_alt"])],
+            foreground=[("disabled", p["muted"])],
+        )
+        style.configure(
+            "Ghost.TButton",
+            background=p["surface"],
+            foreground=p["text"],
+            borderwidth=0,
+            focusthickness=0,
+            padding=(14, 8),
+            font=("Segoe UI", 10),
+        )
+        style.map(
+            "Ghost.TButton",
+            background=[("active", p["surface_alt"]), ("disabled", p["surface"])],
+            foreground=[("disabled", p["muted"])],
+        )
 
-        grid = ttk.Frame(frame)
-        grid.pack(fill="x")
-        grid.columnconfigure(1, weight=1)
-        for row, label in enumerate(FIELDS):
-            ttk.Label(grid, text=label, width=16).grid(row=row, column=0, sticky="w", pady=1)
-            var = tk.StringVar(value="…")
-            ttk.Label(grid, textvariable=var, wraplength=440, justify="left").grid(
-                row=row, column=1, sticky="w", pady=1
+        outer = tk.Frame(self, bg=p["bg"], padx=18, pady=16)
+        outer.pack(fill="both", expand=True)
+
+        header = tk.Frame(outer, bg=p["bg"])
+        header.pack(fill="x")
+        tk.Label(
+            header, text="MorningDAW", bg=p["bg"], fg=p["text"], font=("Segoe UI", 19, "bold")
+        ).pack(side="left")
+        self._badge = tk.Label(
+            header, text="…", bg=p["surface_alt"], fg=p["muted"], font=("Segoe UI", 8, "bold"),
+            padx=10, pady=3,
+        )
+        self._badge.pack(side="right")
+        self._note = tk.Label(header, text="", bg=p["bg"], fg=p["muted"], font=("Segoe UI", 10))
+        self._note.pack(side="right", padx=(0, 12))
+
+        cards = tk.Frame(outer, bg=p["bg"])
+        cards.pack(fill="x", pady=(16, 14))
+        positions = {
+            "Installed": (0, 0),
+            "Newest known": (0, 1),
+            "Pending install": (0, 2),
+            "MorningDAW": (1, 0),
+            "Account": (1, 1),
+            "Health": (1, 2),
+            "Last success": (2, 0),
+            "Failed runs": (2, 1),
+        }
+        for column in range(3):
+            cards.columnconfigure(column, weight=1, uniform="card")
+        for row in range(3):
+            cards.rowconfigure(row, weight=1, uniform="card")
+
+        for label in FIELDS:
+            row, column = positions[label]
+            card = tk.Frame(
+                cards, bg=p["surface"], highlightbackground=p["border"], highlightthickness=1,
+                padx=12, pady=9,
             )
+            card.grid(
+                row=row, column=column, sticky="nsew",
+                padx=(0 if column == 0 else 9, 0), pady=(0 if row == 0 else 9, 0),
+            )
+            tk.Label(
+                card, text=label.upper(), bg=p["surface"], fg=p["muted"], font=("Segoe UI", 7, "bold")
+            ).pack(anchor="w")
+            var = tk.StringVar(value="…")
+            tk.Label(
+                card, textvariable=var, bg=p["surface"], fg=p["text"], font=("Segoe UI", 11),
+                anchor="w", justify="left", wraplength=210,
+            ).pack(anchor="w", fill="x", pady=(3, 0))
             self._vars[label] = var
 
-        buttons = ttk.Frame(frame)
-        buttons.pack(fill="x", pady=(12, 8))
-        self._check = ttk.Button(buttons, text="Check for updates", command=self.start_check)
-        self._check.pack(side="left", padx=(0, 8))
-        self._notes = ttk.Button(buttons, text="Changelog", command=self.start_notes)
-        self._notes.pack(side="left", padx=(0, 8))
-        ttk.Button(buttons, text="Refresh", command=self.refresh).pack(side="left", padx=(0, 8))
-        ttk.Button(buttons, text="Close", command=self.destroy).pack(side="right")
+        controls = tk.Frame(outer, bg=p["bg"])
+        controls.pack(fill="x", pady=(0, 10))
+        self._check = ttk.Button(
+            controls, text="Check for updates", style="Accent.TButton", command=self.start_check
+        )
+        self._check.pack(side="left")
+        self._notes = ttk.Button(
+            controls, text="Changelog", style="Ghost.TButton", command=self.start_notes
+        )
+        self._notes.pack(side="left", padx=(8, 0))
+        ttk.Button(controls, text="Refresh", style="Ghost.TButton", command=self.refresh).pack(
+            side="left", padx=(8, 0)
+        )
+        ttk.Button(controls, text="Close", style="Ghost.TButton", command=self.destroy).pack(
+            side="right"
+        )
+        self._activity = tk.Label(controls, text="", bg=p["bg"], fg=p["muted"], font=("Segoe UI", 9))
+        self._activity.pack(side="right", padx=(0, 12))
 
-        self._log = scrolledtext.ScrolledText(frame, height=12, wrap="word", state="disabled")
-        self._log.pack(fill="both", expand=True)
+        log_frame = tk.Frame(outer, bg=p["border"], padx=1, pady=1)
+        log_frame.pack(fill="both", expand=True)
+        self._log = tk.Text(
+            log_frame, bg="#0d1117", fg=p["text"], insertbackground=p["text"], relief="flat",
+            padx=10, pady=8, wrap="word", height=16, font=("Consolas", 9), borderwidth=0,
+            highlightthickness=0, state="disabled",
+        )
+        style.layout(
+            "Slim.Vertical.TScrollbar",
+            [
+                (
+                    "Vertical.Scrollbar.trough",
+                    {
+                        "children": [("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})],
+                        "sticky": "ns",
+                    },
+                )
+            ],
+        )
+        style.configure(
+            "Slim.Vertical.TScrollbar",
+            background=p["surface_alt"],
+            troughcolor=p["bg"],
+            bordercolor=p["bg"],
+            lightcolor=p["bg"],
+            darkcolor=p["bg"],
+            arrowcolor=p["muted"],
+            gripcount=0,
+            width=10,
+        )
+        style.map("Slim.Vertical.TScrollbar", background=[("active", p["accent"])])
+        scroll = ttk.Scrollbar(
+            log_frame, style="Slim.Vertical.TScrollbar", command=self._log.yview
+        )
+        self._log.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self._log.pack(side="left", fill="both", expand=True)
+        self._log.tag_configure("info", foreground="#b9c4d4")
+        self._log.tag_configure("ok", foreground=p["ok"])
+        self._log.tag_configure("warn", foreground=p["warn"])
+        self._log.tag_configure("error", foreground=p["bad"])
+        self._log.tag_configure("title", foreground=p["text"], font=("Consolas", 9, "bold"))
+
+        style.configure(
+            "Vertical.TScrollbar",
+            background=p["surface_alt"],
+            troughcolor=p["bg"],
+            bordercolor=p["bg"],
+            arrowcolor=p["muted"],
+            width=12,
+        )
 
     # -- state ----------------------------------------------------------
 
@@ -127,6 +291,21 @@ class UpdaterWindow(tk.Tk):
         health = engine.assess_health(state)
         for label, value in status_lines(state, installed, running, health):
             self._vars[label].set(value)
+
+        p = self.PALETTE
+        self._badge.configure(
+            text=health.verdict.upper(),
+            bg=p["ok"] if health.ok else p["bad"],
+            fg="#08111c",
+        )
+        current = str(installed.get("version") or "")
+        latest = state.latest_version or ""
+        if latest and current and engine.version_newer(latest, current):
+            self._note.configure(text=f"{latest} available", fg=p["warn"])
+        elif latest:
+            self._note.configure(text="up to date", fg=p["muted"])
+        else:
+            self._note.configure(text="no feed yet", fg=p["muted"])
 
     def _tick(self) -> None:
         try:
@@ -151,9 +330,9 @@ class UpdaterWindow(tk.Tk):
         finally:
             self.after(100, self._poll_results)
 
-    def write(self, message: str) -> None:
+    def write(self, message: str, level: str = "info") -> None:
         self._log.configure(state="normal")
-        self._log.insert("end", message.rstrip() + "\n")
+        self._log.insert("end", message.rstrip() + "\n", level)
         self._log.see("end")
         self._log.configure(state="disabled")
 
@@ -162,6 +341,7 @@ class UpdaterWindow(tk.Tk):
         state = "disabled" if busy else "normal"
         self._check.configure(state=state)
         self._notes.configure(state=state)
+        self._activity.configure(text="working…" if busy else "")
 
     # -- actions --------------------------------------------------------
 
@@ -169,7 +349,7 @@ class UpdaterWindow(tk.Tk):
         if self._busy:
             return
         self._set_busy(True)
-        self.write("Checking the feed…")
+        self.write("Checking the feed…", "info")
         threading.Thread(target=self._check_worker, daemon=True).start()
 
     def _check_worker(self) -> None:
@@ -186,9 +366,10 @@ class UpdaterWindow(tk.Tk):
 
     def _finish_check(self, message: str | None, error: Exception | None) -> None:
         if error is not None:
-            self.write(f"Check failed: {error}")
+            self.write(f"Check failed: {error}", "error")
         else:
-            self.write(message or "Check finished.")
+            text = message or "Check finished."
+            self.write(text, "warn" if text.startswith("Update available") else "ok")
         self._set_busy(False)
         self.refresh()
 
@@ -196,7 +377,7 @@ class UpdaterWindow(tk.Tk):
         if self._busy:
             return
         self._set_busy(True)
-        self.write("Loading release notes…")
+        self.write("Loading release notes…", "info")
         threading.Thread(target=self._notes_worker, daemon=True).start()
 
     def _notes_worker(self) -> None:
@@ -208,11 +389,14 @@ class UpdaterWindow(tk.Tk):
 
     def _finish_notes(self, release, error: Exception | None) -> None:
         if error is not None:
-            self.write(f"Could not load release notes: {error}")
+            self.write(f"Could not load release notes: {error}", "error")
         else:
-            self.write(f"— {release.display} —")
+            start = self._log.index("end-1c")
+            self.write(f"— {release.display} —", "title")
             for line in (release.notes or "(no notes published)").splitlines():
-                self.write(line)
+                self.write(_plain_text(line), "info")
+            # write() scrolls to the end; notes should open at their first line
+            self._log.see(start)
         self._set_busy(False)
 
 
