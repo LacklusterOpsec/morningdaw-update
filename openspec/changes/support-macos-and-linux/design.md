@@ -9,7 +9,7 @@ library on 2026-11-30) shapes every decision below:
 | --- | --- | --- | --- |
 | Windows | 29 MB zip | `…-Windows-x64.exe` + `.sha256` | Inno Setup; installed today |
 | Linux | 35 MB zip | `…-Linux-x86_64.tar.xz` (35 MB) | tar contains `MorningDAW-<ver>-Linux-x86_64/app/` with a 73 MB `morningdaw` binary, `libmp3lame.so.0`, `assets/`, `uninstall.sh`. No `.desktop`, no AppImage, **no build-info or version file anywhere in 720 entries** |
-| macOS | 70 MB zip | `…-macOS-universal.pkg` (69.7 MB) + `.sha256` | `__MACOSX/._*` resource-fork litter to ignore; a package, not an app bundle |
+| macOS | 70 MB zip | `…-macOS-universal.pkg` (69.7 MB) + `.sha256` | Product archive → one component package; `Distribution` declares **`os-version min="12.0"`** and `hostArchitectures="arm64,x86_64"`; installs `Applications/MorningDaw.app` (`com.morningdaw.app`, 160 MB installed). `__MACOSX/._*` litter to ignore |
 
 ## Goals / Non-Goals
 
@@ -134,10 +134,13 @@ it is that the return does not justify the setup cost:
   rule for `installer -pkg`. Notarization is only needed to *distribute* a signed
   helper to other machines, which this project has no reason to do. So the $99
   Apple Developer membership is avoidable.
-- **What is not avoidable is a Mac.** Neither path can be verified from this
-  Windows box, and an unverifiable install path is exactly the kind of thing
-  that silently does the wrong thing — which is the failure mode this project
-  exists to remove.
+- **What is not avoidable is a Mac running macOS 12 or newer.** The payload
+  declares `os-version min="12.0"`, so a Big Sur machine (a 2015 MacBook Air, for
+  example) cannot install the app at all — it can host the Python side but cannot
+  test install, version detection, `is_running` or launchd. Neither free path can
+  be verified from Windows, and an unverifiable install path is exactly the kind
+  of thing that silently does the wrong thing — which is the failure mode this
+  project exists to remove.
 - **Phase B needs none of this.** Linux installs user-local with no elevation at
   all, so it delivers a second platform without touching any of it.
 
