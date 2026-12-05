@@ -5,6 +5,7 @@ Run with:  python tests/test_offline.py
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -1152,6 +1153,43 @@ def test_task_script_can_switch_to_s4u() -> None:
     script = m._windows_task_script("03:00", logon_type="S4U")
     assert "-LogonType S4U" in script
     assert "-LogonType Interactive" not in script
+
+
+def test_license_file_is_shipped() -> None:
+    root = Path(__file__).resolve().parent.parent
+    license_path = root / "LICENSE"
+    assert license_path.exists(), "a public repo needs a LICENSE"
+    text = license_path.read_text(encoding="utf-8")
+    assert "MIT License" in text
+    assert "Copyright" in text
+
+
+def test_pyproject_declares_a_license_expression() -> None:
+    root = Path(__file__).resolve().parent.parent
+    text = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert 'license = "MIT"' in text
+    assert "license-files" in text
+    # PEP 639 replaced the classifier with the expression; both is an error.
+    assert "License :: OSI Approved" not in text
+
+
+def test_no_personal_email_in_the_repo() -> None:
+    root = Path(__file__).resolve().parent.parent
+    pattern = re.compile(r"[\w.+-]+@(gmail|outlook|hotmail|yahoo|icloud)\.com", re.I)
+    skip_dirs = {".git", ".venv", "build", "dist", "node_modules"}
+    offenders: list[str] = []
+    for path in root.rglob("*"):
+        if not path.is_file() or skip_dirs & set(path.parts):
+            continue
+        if path.suffix not in {".py", ".md", ".toml", ".yml", ".yaml", ".txt", ".json"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if pattern.search(text):
+            offenders.append(str(path.relative_to(root)))
+    assert not offenders, f"personal addresses found in: {offenders}"
 
 
 def main() -> int:

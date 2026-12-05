@@ -1,16 +1,46 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "morningdaw-update"
 version = "0.1.0"
 description = "Unattended updater for MorningDAW (Morningdew Media AB)"
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Lackluster Opsec" }]
+keywords = ["morningdaw", "updater", "windows-task", "uv"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Environment :: X11 Applications",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Desktop Environment",
+    "Topic :: System :: Software Distribution",
+]
 dependencies = [
     "httpx>=0.27",
     "keyring>=25",
     "rich>=13",
     "textual>=0.80",
 ]
+
+[project.scripts]
+morningdaw-update = "morningdaw_update:main"
+
+[project.urls]
+Homepage = "https://github.com/LacklusterOpsec/morningdaw-update"
+Issues = "https://github.com/LacklusterOpsec/morningdaw-update/issues"
+
+[tool.setuptools]
+py-modules = ["morningdaw_update", "morningdaw_tui", "morningdaw_gui"]
 
 [tool.ruff]
 line-length = 100

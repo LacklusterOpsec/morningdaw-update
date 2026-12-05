@@ -42,6 +42,8 @@ Full details, including the exact form fields, are in [docs/api.md](docs/api.md)
 
 ## Install
 
+From a clone, with nothing to set up:
+
 ```powershell
 uv run --script morningdaw_update.py login      # stores credentials in Credential Manager
 uv run --script morningdaw_update.py check      # is there a new build?
@@ -50,6 +52,17 @@ uv run --script morningdaw_update.py run        # check + download + install
 
 `uv` resolves the dependencies from the script header; there is no venv to
 manage.
+
+Or install it as a command:
+
+```powershell
+uv tool install .
+morningdaw-update check
+```
+
+The package ships three modules (`morningdaw_update`, `morningdaw_tui`,
+`morningdaw_gui`), so `--tui`-style launchers and `import morningdaw_update`
+both work after installation.
 
 ## Commands
 

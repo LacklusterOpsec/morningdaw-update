@@ -9,7 +9,7 @@
 
 - [x] 2.1 Replace `wraplength=210` with a `wrap_width(card_width)` helper floored at `MIN_WRAP`, applied when the card is configured; verify with tests that a wide card wraps at its inner width and a narrow one stops at the floor
 - [x] 2.2 Bind each value label's card so a resize re-wraps it, assigning only when the value changes; verify a test resizes the window and sees `wraplength` follow, with no runaway `<Configure>` loop
-- [x] 2.3 Confirm a long address and a long health reason use the full card width; verify by building the window with `someone@example.com` and the four-line refusal reason and asserting each label's requested height fits its card
+- [x] 2.3 Confirm a long address and a long health reason use the full card width; verify by building the window with `someone.with.a.long.address@example.com` and the four-line refusal reason and asserting each label's requested height fits its card
 - [x] 2.4 Fall back to ASCII punctuation when the toolkit reports no Xft, so no character is drawn as a placeholder box; verify with a fake root reporting `x11` and by screenshot on the X11 test box
 - [x] 2.5 Derive the minimum window width from the action row instead of a fixed 700, so no button is pushed out of the window at minimum size; verify a test asserts the minimum covers the row and a screenshot at that size shows every button
 
