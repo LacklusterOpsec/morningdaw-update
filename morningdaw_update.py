@@ -1099,6 +1099,8 @@ class WindowsPlatform(Platform):
             f"Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger "
             f"-Settings $settings -Principal $principal -Force | Out-Null"
         )
+        if not is_admin():
+            print("Registering an elevated task; accept the UAC prompt if it appears.")
         _run_powershell(script)
         print(f"Daily task registered for {at} (runs elevated, no prompt).")
 
@@ -1697,13 +1699,41 @@ def _write_wrapper() -> None:
 
 
 def _run_powershell(script: str) -> None:
-    result = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise UpdaterError(f"powershell failed: {result.stderr.strip() or result.stdout.strip()}")
+    """Run a PowerShell snippet, elevating through gsudo when needed.
+
+    Registering a task with -RunLevel Highest needs an elevated token. Rather
+    than making the caller remember, retry through gsudo when the plain attempt
+    is refused for permissions. gsudo stays attached, so output and the exit
+    code still come back.
+    """
+    args = ["powershell", "-NoProfile", "-NonInteractive", "-Command", script]
+    commands: list[list[str]] = [args]  # try unprivileged first; most calls need none
+    if not is_admin():
+        gsudo = shutil.which("gsudo")
+        if gsudo:
+            commands.append([gsudo, *args])
+
+    failure: subprocess.CompletedProcess[str] | None = None
+    for command in commands:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+        except subprocess.TimeoutExpired:
+            raise UpdaterError(
+                "PowerShell timed out. If a UAC prompt is waiting, accept it and retry."
+            ) from None
+        if result.returncode == 0:
+            return
+        failure = result
+        detail = (result.stderr or "") + (result.stdout or "")
+        if "Access is denied" not in detail and "PermissionDenied" not in detail:
+            break
+
+    message = ((failure.stderr or failure.stdout) if failure else "").strip()
+    if "Access is denied" in message or "PermissionDenied" in message:
+        raise UpdaterError(
+            "elevation was refused. Accept the UAC prompt, or run from an elevated shell."
+        )
+    raise UpdaterError(f"powershell failed: {message}")
 
 
 def cmd_tui(args: argparse.Namespace) -> int:
