@@ -1713,9 +1713,9 @@ def _windows_task_script(
     be asserted in tests without touching the machine.
     """
     hour, minute = at.split(":")
-    triggers = f"@(New-ScheduledTaskTrigger -Daily -At {hour}:{minute}"
+    triggers = f'@((New-ScheduledTaskTrigger -Daily -At "{hour}:{minute}")'
     if logon_trigger:
-        triggers += ', New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\\$env:USERNAME"'
+        triggers += ', (New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\\$env:USERNAME")'
     triggers += ")"
     return (
         f"$action = New-ScheduledTaskAction -Execute '{RUN_WRAPPER}' "
