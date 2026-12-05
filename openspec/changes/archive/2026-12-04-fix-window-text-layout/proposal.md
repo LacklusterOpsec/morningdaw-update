@@ -4,7 +4,7 @@
 
 The window was built and checked on Windows only, with `Segoe UI` and `Consolas`
 hardcoded and card text wrapped at a fixed 210 pixels. On the first run on a real
-Linux desktop (Kali + XFCE) both assumptions failed: neither font exists, so Tk
+Linux desktop (Debian + XFCE) both assumptions failed: neither font exists, so Tk
 substitutes one with different metrics, and the fixed wrap no longer matches the
 card. The account address breaks after `someone.with.a.long.address@exam`, and the health
 reason takes four ragged lines where the card had room for three. Nothing is

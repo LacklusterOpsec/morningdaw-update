@@ -87,7 +87,7 @@ a problem Windows does not have.
 ## Migration Plan
 
 Single module change, no state or data migration. Verify on Windows (fonts
-unchanged) and on the Kali/XFCE box at 820 px and at the 700 px minimum.
+unchanged) and on the Debian/XFCE box at its default size and at its minimum.
 
 ## Open Questions
 

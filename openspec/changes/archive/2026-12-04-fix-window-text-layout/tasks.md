@@ -16,7 +16,7 @@
 ## 3. Documentation and live verification
 
 - [x] 3.1 Correct the module docstring, which still calls the window read-only and says mutation belongs to a follow-up; verify it describes what the module does now
-- [x] 3.2 Run the window on the Kali/XFCE box at its default size and at its minimum, screenshot both, and confirm the families are native and the address and health reason wrap at the card edge; record what was verified live versus only unit-tested
+- [x] 3.2 Run the window on the Debian/XFCE box at its default size and at its minimum, screenshot both, and confirm the families are native and the address and health reason wrap at the card edge; record what was verified live versus only unit-tested
 - [x] 3.3 Run the window on Windows and confirm the appearance is unchanged from the `Segoe UI` build, apart from the window opening wide enough for its action row
 
 ## Workflow follow-up
