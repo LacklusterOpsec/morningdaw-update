@@ -1,9 +1,8 @@
-"""Read-only Tkinter front-end for morningdaw-update.
+"""Tkinter front-end for morningdaw-update.
 
-It shows what the engine knows and can ask the feed for news; it deliberately has
-no way to install anything. Mutation belongs to a follow-up change, and keeping
-this module read-only is what lets it run beside the scheduled task without
-racing it over state.json.
+It shows what the engine knows, and can update, sign in, roll back and install a
+file - always by calling the engine, never by writing state or credentials
+itself, so it can run beside the scheduled task without racing it.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ import threading
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font, messagebox, simpledialog, ttk
 
 import morningdaw_update as engine
 
@@ -38,6 +37,100 @@ FIELDS = (
 _mutex_handle = None
 
 
+UI_FAMILIES = (
+    "Segoe UI",
+    "Cantarell",
+    "Noto Sans",
+    "Ubuntu",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Helvetica",
+    "Arial",
+    "Nimbus Sans L",
+    "Verdana",
+)
+MONO_FAMILIES = (
+    "Consolas",
+    "Cascadia Mono",
+    "Noto Sans Mono",
+    "DejaVu Sans Mono",
+    "Liberation Mono",
+    "Courier New",
+    "Nimbus Mono L",
+    "Courier 10 Pitch",
+    "Courier",
+)
+CARD_PADX = 12
+MIN_WRAP = 120
+OUTER_PAD = 18
+
+_family_cache: dict[bool, str] = {}
+
+
+def pick_family(preferences, available) -> str | None:
+    """The first preferred family the toolkit can render, or None if it has none.
+
+    X11 reports families in lower case, so the comparison ignores case and the
+    name is returned as the toolkit spells it.
+    """
+    present = {name.lower(): name for name in available}
+    for preference in preferences:
+        found = present.get(preference.lower())
+        if found is not None:
+            return found
+    return None
+
+
+def wrap_width(card_width: int) -> int:
+    """Pixels a card value may use: the card minus its padding, never below the floor."""
+    return max(MIN_WRAP, card_width - 2 * CARD_PADX)
+
+def _refit(label: tk.Label, card_width: int) -> None:
+    """Wrap a card value to the card it sits in, without re-triggering itself."""
+    width = wrap_width(card_width)
+    if int(label.cget("wraplength")) != width:
+        label.configure(wraplength=width)
+
+
+def _resolve_family(mono: bool) -> str:
+    """Resolve the interface or monospace family once, for this display."""
+    if mono not in _family_cache:
+        try:
+            available = font.families()
+        except tk.TclError:
+            available = ()
+        chosen = pick_family(MONO_FAMILIES if mono else UI_FAMILIES, available)
+        if chosen is None:
+            named = "TkFixedFont" if mono else "TkDefaultFont"
+            try:
+                chosen = font.nametofont(named).actual("family")
+            except Exception:  # noqa: BLE001 - needs a display to know
+                chosen = "Courier" if mono else "Helvetica"
+        _family_cache[mono] = chosen
+    return _family_cache[mono]
+
+_TEXT = {"dash": "\u2014", "ellipsis": "\u2026", "bullet": "\u2022", "arrow": "\u2192"}
+
+
+def _fit_punctuation(root: tk.Tk) -> None:
+    """Use ASCII punctuation where Tk's core X fonts cannot render the real thing.
+
+    Without Xft, Tk maps a point size to whichever X font encoding the server
+    offers, and an em dash or an ellipsis becomes a placeholder box in some of
+    them. Windows and Xft desktops keep the typographic characters.
+    """
+    try:
+        fontsystem = root.tk.call("tk::pkgconfig", "get", "fontsystem")
+    except tk.TclError:
+        return
+    if fontsystem == "x11":
+        _TEXT.update(dash="-", ellipsis="...", bullet="-", arrow="->")
+
+
+def gui_font(size: int, weight: str = "normal", mono: bool = False) -> tuple:
+    """A font tuple for this display; size in points, weight normal or bold."""
+    return (_resolve_family(mono), size, weight)
+
 def status_lines(state, installed: dict, running: bool, health) -> list[tuple[str, str]]:
     """The facts the window shows, as (label, value) pairs."""
     return [
@@ -46,7 +139,7 @@ def status_lines(state, installed: dict, running: bool, health) -> list[tuple[st
         ("Pending install", state.pending_version or "none"),
         ("MorningDAW", "running" if running else "not running"),
         ("Account", state.email or "not signed in"),
-        ("Health", f"{health.verdict} — {health.reason}"),
+        ("Health", f"{health.verdict} {_TEXT['dash']} {health.reason}"),
         ("Last success", _human_time(state.last_success)),
         ("Failed runs", str(state.consecutive_failures)),
     ]
@@ -65,7 +158,7 @@ def _plain_text(line: str) -> str:
     text = line.replace("**", "").replace("__", "").rstrip()
     stripped = text.lstrip()
     if stripped.startswith("* "):
-        return "• " + stripped[2:]
+        return _TEXT["bullet"] + " " + stripped[2:]
     return text
 
 
@@ -111,17 +204,23 @@ class UpdaterWindow(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("MorningDAW updater")
-        self.geometry("820x800")
-        self.minsize(700, 560)
         self.configure(bg=self.PALETTE["bg"])
         self._busy = False
         self._vars: dict[str, tk.StringVar] = {}
         self._results: queue.Queue = queue.Queue()
         self._action_buttons: list[ttk.Button] = []
+        self._labels: dict[str, tk.Label] = {}
         _scale_for_dpi(self)
+        _fit_punctuation(self)
         self._build()
+        # The action row decides how narrow the window may get: it does not wrap, so
+        # below its width the last button is pushed out of the window.
+        self.update_idletasks()
+        needed = self._controls.winfo_reqwidth() + 2 * OUTER_PAD
+        self.geometry(f"{max(820, needed)}x800")
+        self.minsize(needed, 560)
         self.refresh()
-        self.write("Ready — Check for updates to look for a newer build.", "info")
+        self.write(f"Ready {_TEXT['dash']} Check for updates to look for a newer build.", "info")
         self.after(REFRESH_MS, self._tick)
         self.after(100, self._poll_results)
 
@@ -138,7 +237,7 @@ class UpdaterWindow(tk.Tk):
             borderwidth=0,
             focusthickness=0,
             padding=(16, 8),
-            font=("Segoe UI", 10, "bold"),
+            font=gui_font(10, "bold"),
         )
         style.map(
             "Accent.TButton",
@@ -152,7 +251,7 @@ class UpdaterWindow(tk.Tk):
             borderwidth=0,
             focusthickness=0,
             padding=(14, 8),
-            font=("Segoe UI", 10),
+            font=gui_font(10),
         )
         style.map(
             "Ghost.TButton",
@@ -160,20 +259,20 @@ class UpdaterWindow(tk.Tk):
             foreground=[("disabled", p["muted"])],
         )
 
-        outer = tk.Frame(self, bg=p["bg"], padx=18, pady=16)
+        outer = tk.Frame(self, bg=p["bg"], padx=OUTER_PAD, pady=16)
         outer.pack(fill="both", expand=True)
 
         header = tk.Frame(outer, bg=p["bg"])
         header.pack(fill="x")
         tk.Label(
-            header, text="MorningDAW", bg=p["bg"], fg=p["text"], font=("Segoe UI", 19, "bold")
+            header, text="MorningDAW", bg=p["bg"], fg=p["text"], font=gui_font(19, "bold")
         ).pack(side="left")
         self._badge = tk.Label(
-            header, text="…", bg=p["surface_alt"], fg=p["muted"], font=("Segoe UI", 8, "bold"),
+            header, text=_TEXT["ellipsis"], bg=p["surface_alt"], fg=p["muted"], font=gui_font(8, "bold"),
             padx=10, pady=3,
         )
         self._badge.pack(side="right")
-        self._note = tk.Label(header, text="", bg=p["bg"], fg=p["muted"], font=("Segoe UI", 10))
+        self._note = tk.Label(header, text="", bg=p["bg"], fg=p["muted"], font=gui_font(10))
         self._note.pack(side="right", padx=(0, 12))
 
         cards = tk.Frame(outer, bg=p["bg"])
@@ -204,22 +303,26 @@ class UpdaterWindow(tk.Tk):
                 padx=(0 if column == 0 else 9, 0), pady=(0 if row == 0 else 9, 0),
             )
             tk.Label(
-                card, text=label.upper(), bg=p["surface"], fg=p["muted"], font=("Segoe UI", 7, "bold")
+                card, text=label.upper(), bg=p["surface"], fg=p["muted"], font=gui_font(7, "bold")
             ).pack(anchor="w")
-            var = tk.StringVar(value="…")
-            tk.Label(
-                card, textvariable=var, bg=p["surface"], fg=p["text"], font=("Segoe UI", 11),
-                anchor="w", justify="left", wraplength=210,
-            ).pack(anchor="w", fill="x", pady=(3, 0))
+            var = tk.StringVar(value=_TEXT["ellipsis"])
+            value = tk.Label(
+                card, textvariable=var, bg=p["surface"], fg=p["text"], font=gui_font(11),
+                anchor="w", justify="left", wraplength=wrap_width(210),
+            )
+            value.pack(anchor="w", fill="x", pady=(3, 0))
+            card.bind("<Configure>", lambda event, target=value: _refit(target, event.width))
             self._vars[label] = var
+            self._labels[label] = value
 
         controls = tk.Frame(outer, bg=p["bg"])
         controls.pack(fill="x", pady=(0, 8))
+        self._controls = controls
         for text, command, style_name in (
             ("Update now", self.start_update, "Accent.TButton"),
             ("Sign in", self.start_sign_in, "Ghost.TButton"),
             ("Rollback", self.start_rollback, "Ghost.TButton"),
-            ("Install file…", self.start_install_file, "Ghost.TButton"),
+            (f"Install file{_TEXT['ellipsis']}", self.start_install_file, "Ghost.TButton"),
             ("Changelog", self.start_notes, "Ghost.TButton"),
             ("Refresh", self.refresh, "Ghost.TButton"),
         ):
@@ -228,7 +331,7 @@ class UpdaterWindow(tk.Tk):
             self._action_buttons.append(button)
         self._close = ttk.Button(controls, text="Close", style="Ghost.TButton", command=self.destroy)
         self._close.pack(side="right")
-        self._activity = tk.Label(controls, text="", bg=p["bg"], fg=p["muted"], font=("Segoe UI", 9))
+        self._activity = tk.Label(controls, text="", bg=p["bg"], fg=p["muted"], font=gui_font(9))
         self._activity.pack(side="right", padx=(0, 12))
 
         self._progress = ttk.Progressbar(outer, mode="determinate", style="Horizontal.TProgressbar")
@@ -245,7 +348,7 @@ class UpdaterWindow(tk.Tk):
         log_frame.pack(fill="both", expand=True)
         self._log = tk.Text(
             log_frame, bg="#0d1117", fg=p["text"], insertbackground=p["text"], relief="flat",
-            padx=10, pady=8, wrap="word", height=16, font=("Consolas", 9), borderwidth=0,
+            padx=10, pady=8, wrap="word", height=16, font=gui_font(9, mono=True), borderwidth=0,
             highlightthickness=0, state="disabled",
         )
         style.layout(
@@ -280,7 +383,7 @@ class UpdaterWindow(tk.Tk):
         self._log.tag_configure("ok", foreground=p["ok"])
         self._log.tag_configure("warn", foreground=p["warn"])
         self._log.tag_configure("error", foreground=p["bad"])
-        self._log.tag_configure("title", foreground=p["text"], font=("Consolas", 9, "bold"))
+        self._log.tag_configure("title", foreground=p["text"], font=gui_font(9, "bold", mono=True))
 
         style.configure(
             "Vertical.TScrollbar",
@@ -366,7 +469,7 @@ class UpdaterWindow(tk.Tk):
         else:
             self._progress.configure(mode="indeterminate")
             self._progress.start(12)
-            self._activity.configure(text="downloading…")
+            self._activity.configure(text=f"downloading{_TEXT['ellipsis']}")
 
     def _hide_progress(self) -> None:
         self._progress.stop()
@@ -405,7 +508,7 @@ class UpdaterWindow(tk.Tk):
         if self._busy:
             return
         self._set_busy(True)
-        self.write("Checking the feed…", "info")
+        self.write(f"Checking the feed{_TEXT['ellipsis']}", "info")
         threading.Thread(target=self._check_worker, daemon=True).start()
 
     def _check_worker(self) -> None:
@@ -413,7 +516,7 @@ class UpdaterWindow(tk.Tk):
             release = engine.latest_release(engine.fetch_feed(force=True))
             installed = engine.read_installed()
             if engine.version_newer(release.version, installed.get("version")):
-                message = f"Update available: {installed.get('version')} → {release.display}"
+                message = f"Update available: {installed.get('version')} {_TEXT['arrow']} {release.display}"
             else:
                 message = f"Up to date ({release.version})."
             self._post(lambda text=message: self._finish_check(text, None))
@@ -433,7 +536,7 @@ class UpdaterWindow(tk.Tk):
         if self._busy:
             return
         self._set_busy(True)
-        self.write("Loading release notes…", "info")
+        self.write(f"Loading release notes{_TEXT['ellipsis']}", "info")
         threading.Thread(target=self._notes_worker, daemon=True).start()
 
     def _notes_worker(self) -> None:
@@ -448,7 +551,7 @@ class UpdaterWindow(tk.Tk):
             self.write(f"Could not load release notes: {error}", "error")
         else:
             start = self._log.index("end-1c")
-            self.write(f"— {release.display} —", "title")
+            self.write(f"{_TEXT['dash']} {release.display} {_TEXT['dash']}", "title")
             for line in (release.notes or "(no notes published)").splitlines():
                 self.write(_plain_text(line), "info")
             self._log.see(start)
@@ -460,7 +563,7 @@ class UpdaterWindow(tk.Tk):
         if self._busy:
             return
         self._set_busy(True)
-        self.write("Starting update…", "info")
+        self.write(f"Starting update{_TEXT['ellipsis']}", "info")
         threading.Thread(target=self._update_worker, daemon=True).start()
 
     def _update_worker(self) -> None:
@@ -492,7 +595,7 @@ class UpdaterWindow(tk.Tk):
             return
         email, password, code = dialog.result
         self._set_busy(True)
-        self.write("Signing in…", "info")
+        self.write(f"Signing in{_TEXT['ellipsis']}", "info")
         threading.Thread(
             target=self._sign_in_worker, args=(email, password, code), daemon=True
         ).start()
@@ -538,7 +641,7 @@ class UpdaterWindow(tk.Tk):
         ):
             return
         self._set_busy(True)
-        self.write(f"Rolling back with {target.name}…", "warn")
+        self.write(f"Rolling back with {target.name}{_TEXT['ellipsis']}", "warn")
         threading.Thread(target=self._install_worker, args=(target,), daemon=True).start()
 
     def start_install_file(self) -> None:
@@ -559,7 +662,7 @@ class UpdaterWindow(tk.Tk):
         ):
             return
         self._set_busy(True)
-        self.write(f"Installing {target.name}…", "warn")
+        self.write(f"Installing {target.name}{_TEXT['ellipsis']}", "warn")
         threading.Thread(target=self._install_worker, args=(target,), daemon=True).start()
 
     def _install_worker(self, target: Path) -> None:
@@ -612,7 +715,7 @@ class SignInDialog(tk.Toplevel):
             ("2FA code (if enabled)", self._code, False),
         )
         for row, (label, var, secret) in enumerate(rows):
-            tk.Label(body, text=label, bg=p["bg"], fg=p["muted"], font=("Segoe UI", 9)).grid(
+            tk.Label(body, text=label, bg=p["bg"], fg=p["muted"], font=gui_font(9)).grid(
                 row=row, column=0, sticky="w", pady=6
             )
             entry = tk.Entry(
@@ -661,7 +764,7 @@ class ChoiceDialog(tk.Toplevel):
         self._list = tk.Listbox(
             frame, height=min(10, len(options)), bg=p["surface"], fg=p["text"],
             selectbackground=p["accent"], selectforeground="#08111c", relief="flat",
-            highlightthickness=0, activestyle="none", font=("Consolas", 9),
+            highlightthickness=0, activestyle="none", font=gui_font(9, mono=True),
         )
         for option in options:
             self._list.insert("end", option)

@@ -752,6 +752,116 @@ def _gui_module():
     return gui
 
 
+def test_gui_picks_a_family_the_display_has() -> None:
+    gui = _gui_module()
+    if gui is None:
+        return
+
+    assert gui.pick_family(("Segoe UI", "DejaVu Sans"), {"DejaVu Sans"}) == "DejaVu Sans"
+    assert gui.pick_family(("Segoe UI",), {"Cantarell"}) is None
+    assert gui.pick_family(gui.UI_FAMILIES, {"Helvetica"}) == "Helvetica"
+    assert gui.pick_family(gui.MONO_FAMILIES, {"DejaVu Sans Mono"}) == "DejaVu Sans Mono"
+    # X11 reports lower case; the family is returned as the toolkit spells it
+    assert gui.pick_family(("Segoe UI", "DejaVu Sans"), {"dejavu sans"}) == "dejavu sans"
+    assert gui.pick_family(gui.MONO_FAMILIES, {"nimbus mono l"}) == "nimbus mono l"
+
+
+def test_gui_wraps_values_to_their_card() -> None:
+    gui = _gui_module()
+    if gui is None:
+        return
+
+    assert gui.wrap_width(300) == 300 - 2 * gui.CARD_PADX
+    assert gui.wrap_width(10) == gui.MIN_WRAP
+
+def test_gui_falls_back_to_ascii_punctuation_without_xft() -> None:
+    gui = _gui_module()
+    if gui is None:
+        return
+
+    class CoreFontTk:
+        class tk:  # noqa: N801 - stands in for a Tk root
+            @staticmethod
+            def call(*_args):
+                return "x11"
+
+    saved = dict(gui._TEXT)
+    try:
+        gui._fit_punctuation(CoreFontTk())
+        assert gui._TEXT["dash"] == "-"
+        assert gui._TEXT["ellipsis"] == "..."
+        assert gui._TEXT["arrow"] == "->"
+        assert gui._plain_text("* one").startswith("- ")
+    finally:
+        gui._TEXT.clear()
+        gui._TEXT.update(saved)
+
+
+def _gui_state(gui_module) -> None:
+    state = m.State(installed_version="1.8.4", latest_version="1.8.4")
+    state.email = "someone@example.com"
+    state.last_success = datetime.now(UTC).isoformat()
+    state.save()
+
+
+def test_gui_long_values_fit_their_cards() -> None:
+    gui = _gui_module()
+    if gui is None:
+        return
+
+    with app_dir():
+        _gui_state(gui)
+        with patched(
+            read_installed=lambda: {"version": "1.8.4", "build": None, "location": "", "uninstall": None},
+            is_running=lambda: False,
+        ):
+            window = _gui_window(gui)
+            try:
+                window.deiconify()
+                window.update()
+                for name in ("Account", "Health"):
+                    label = window._labels[name]
+                    card = label.master
+                    assert label.winfo_reqwidth() <= card.winfo_width(), name
+                    assert label.winfo_reqheight() <= card.winfo_height(), name
+            finally:
+                window.destroy()
+
+
+def test_gui_rewraps_when_the_window_resizes() -> None:
+    gui = _gui_module()
+    if gui is None:
+        return
+
+    with app_dir():
+        _gui_state(gui)
+        with patched(
+            read_installed=lambda: {"version": "1.8.4", "build": None, "location": "", "uninstall": None},
+            is_running=lambda: False,
+        ):
+            window = _gui_window(gui)
+            try:
+                window.deiconify()
+                window.geometry("820x800")
+                window.update()
+                # the minimum width is whatever the action row needs, not a guess
+                assert window.minsize()[0] >= window._controls.winfo_reqwidth()
+                narrowest = window.minsize()[0]
+                window.geometry(f"{narrowest}x560")
+                window.update()
+                narrow = int(window._labels["Account"].cget("wraplength"))
+                assert narrow >= gui.MIN_WRAP
+                window.geometry(f"{narrowest + 200}x560")
+                window.update()
+                wide = int(window._labels["Account"].cget("wraplength"))
+                assert wide > narrow
+                window.geometry(f"{narrowest}x560")
+                window.update()
+                assert int(window._labels["Account"].cget("wraplength")) == narrow
+            finally:
+                window.destroy()
+
+
 def test_gui_status_lines_report_the_same_facts() -> None:
     gui = _gui_module()
     if gui is None:
