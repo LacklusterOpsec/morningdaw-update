@@ -1133,6 +1133,28 @@ def test_version_parsing_survives_the_real_banner() -> None:
     assert m._version_from_text("") is None
 
 
+def test_task_script_has_daily_and_logon_triggers() -> None:
+    script = m._windows_task_script("03:00")
+    assert "New-ScheduledTaskTrigger -Daily -At 03:00" in script
+    assert "New-ScheduledTaskTrigger -AtLogOn" in script
+    assert "-LogonType Interactive" in script
+    assert "Register-ScheduledTask" in script
+    assert "-RunLevel Highest" in script
+
+
+def test_task_script_can_skip_the_logon_trigger() -> None:
+    script = m._windows_task_script("04:30", logon_trigger=False)
+    assert "New-ScheduledTaskTrigger -Daily -At 04:30" in script
+    assert "-AtLogOn" not in script
+    assert "$triggers = @(New-ScheduledTaskTrigger -Daily -At 04:30)" in script
+
+
+def test_task_script_can_switch_to_s4u() -> None:
+    script = m._windows_task_script("03:00", logon_type="S4U")
+    assert "-LogonType S4U" in script
+    assert "-LogonType Interactive" not in script
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:

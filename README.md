@@ -119,6 +119,20 @@ Registers a daily task that runs elevated. Windows only allows a silent install
 from an elevated task, so this step needs one UAC confirmation; after that the
 task runs without prompting.
 
+The task also gets a **logon trigger**, so a 03:00 run missed because the machine
+was asleep or you were signed out happens as soon as you sign in. Two flags
+change that:
+
+| Flag | Effect |
+| --- | --- |
+| `--no-logon` | daily trigger only |
+| `--s4u` | run whether or not you are signed in, without storing your password |
+
+`--s4u` closes the "nobody is logged in at 03:00" gap, but the task then runs in
+session 0: toast notifications are not shown (the Event Log entry still is), and
+the token has no network credentials, so anything that needs a share or a domain
+resource will fail. HTTPS to the update server is unaffected.
+
 If MorningDAW is open when the task fires, the install is deferred and retried
 the next day. The TUI shows the pending version.
 

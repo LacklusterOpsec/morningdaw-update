@@ -1060,7 +1060,13 @@ class Platform:
     def apply_payload(self, work: Path, timeout: int) -> None:
         raise UpdaterError(f"installing is not supported on {self.key} yet")
 
-    def register_schedule(self, at: str) -> None:
+    def register_schedule(
+        self,
+        at: str,
+        *,
+        logon_trigger: bool = True,
+        logon_type: str = "interactive",
+    ) -> None:
         raise UpdaterError(f"the daily task is not implemented for {self.key}")
 
     def remove_schedule(self) -> None:
@@ -1084,25 +1090,25 @@ class WindowsPlatform(Platform):
         log.info("running installer %s", installer.name)
         _run_installer(installer, INNO_PARAMS, timeout)
 
-    def register_schedule(self, at: str) -> None:
-        hour, minute = at.split(":")
+    def register_schedule(
+        self,
+        at: str,
+        *,
+        logon_trigger: bool = True,
+        logon_type: str = "interactive",
+    ) -> None:
         _write_wrapper()
-        script = (
-            f"$action = New-ScheduledTaskAction -Execute '{RUN_WRAPPER}' "
-            f"-Argument 'run --quiet' -WorkingDirectory '{Path(__file__).parent}'; "
-            f"$trigger = New-ScheduledTaskTrigger -Daily -At {hour}:{minute}; "
-            f"$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable "
-            f"-DontStopIfGoingOnBatteries -AllowStartIfOnBatteries "
-            f"-ExecutionTimeLimit (New-TimeSpan -Hours 1); "
-            f"$principal = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" "
-            f"-RunLevel Highest -LogonType Interactive; "
-            f"Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger "
-            f"-Settings $settings -Principal $principal -Force | Out-Null"
+        script = _windows_task_script(
+            at, logon_trigger=logon_trigger, logon_type=logon_type
         )
         if not is_admin():
             print("Registering an elevated task; accept the UAC prompt if it appears.")
         _run_powershell(script)
-        print(f"Daily task registered for {at} (runs elevated, no prompt).")
+        when = f"Daily task registered for {at}"
+        when += ", plus a logon trigger" if logon_trigger else ""
+        if logon_type.lower() == "s4u":
+            when += " (runs whether or not you are logged on; desktop notifications are unavailable)"
+        print(f"{when}.")
 
     def remove_schedule(self) -> None:
         _run_powershell(
@@ -1193,7 +1199,15 @@ class LinuxPlatform(Platform):
             link.unlink()
         link.symlink_to(binary)
 
-    def register_schedule(self, at: str) -> None:
+    def register_schedule(
+        self,
+        at: str,
+        *,
+        logon_trigger: bool = True,
+        logon_type: str = "interactive",
+    ) -> None:
+        # systemd user timers have no logon concept; the timer is persistent and
+        # starts with the user manager, so both options are accepted and ignored.
         hour, minute = at.split(":")
         unit_dir = Path.home() / ".config" / "systemd" / "user"
         unit_dir.mkdir(parents=True, exist_ok=True)
@@ -1679,8 +1693,42 @@ def cmd_schedule(args: argparse.Namespace) -> int:
     if not (hour.isdigit() and minute.isdigit() and 0 <= int(hour) <= 23 and 0 <= int(minute) <= 59):
         raise UpdaterError(f"--time must be HH:MM in 24-hour form, got {args.time!r}")
 
-    PLATFORM.register_schedule(args.time)
+    PLATFORM.register_schedule(
+        args.time,
+        logon_trigger=args.logon,
+        logon_type="S4U" if args.s4u else "Interactive",
+    )
     return EXIT_OK
+
+
+def _windows_task_script(
+    at: str,
+    *,
+    logon_trigger: bool = True,
+    logon_type: str = "Interactive",
+) -> str:
+    """PowerShell that registers (or replaces) the Scheduled Task.
+
+    Broken out from the platform class so the trigger and principal choices can
+    be asserted in tests without touching the machine.
+    """
+    hour, minute = at.split(":")
+    triggers = f"@(New-ScheduledTaskTrigger -Daily -At {hour}:{minute}"
+    if logon_trigger:
+        triggers += ', New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\\$env:USERNAME"'
+    triggers += ")"
+    return (
+        f"$action = New-ScheduledTaskAction -Execute '{RUN_WRAPPER}' "
+        f"-Argument 'run --quiet' -WorkingDirectory '{Path(__file__).parent}'; "
+        f"$triggers = {triggers}; "
+        f"$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable "
+        f"-DontStopIfGoingOnBatteries -AllowStartIfOnBatteries "
+        f"-ExecutionTimeLimit (New-TimeSpan -Hours 1); "
+        f"$principal = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" "
+        f"-RunLevel Highest -LogonType {logon_type}; "
+        f"Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $triggers "
+        f"-Settings $settings -Principal $principal -Force | Out-Null"
+    )
 
 
 def _write_wrapper() -> None:
@@ -1794,6 +1842,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("schedule", help="register or remove the daily task")
     p.add_argument("--time", default="03:00", help="HH:MM, default 03:00")
+    p.add_argument(
+        "--no-logon",
+        dest="logon",
+        action="store_false",
+        help="daily trigger only; skip the catch-up run at logon",
+    )
+    p.add_argument(
+        "--s4u",
+        action="store_true",
+        help="run whether or not the user is logged on "
+        "(no desktop, no network credentials)",
+    )
     p.add_argument("--remove", action="store_true")
     p.set_defaults(func=cmd_schedule)
 
