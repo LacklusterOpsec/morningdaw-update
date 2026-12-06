@@ -15,7 +15,7 @@ openspec validate --all --strict
 openspec archive "<change>" --yes
 
 # Linux verification: copy the repo into WSL first; uv is only on PATH in a login shell.
-wsl -d Ubuntu -e bash -lc "rm -rf ~/mdt && cp -r /mnt/i/source/morningdaw-update/. ~/mdt/"
+wsl -d Ubuntu -e bash -lc "rm -rf ~/mdt && cp -r /mnt/k/Fast-Source/morningdaw-update/. ~/mdt/"
 wsl -d Ubuntu -e bash -lc 'cd ~/mdt && uv run --script morningdaw_update.py check'
 
 gh run list --limit 3
