@@ -1,10 +1,13 @@
 name: publish
 
-# Manual on purpose: PyPI trusted publishing has to be configured once before
-# the first run. On pypi.org, add a trusted publisher for this repository with
-# workflow `publish.yml` and environment `pypi`, then run this workflow.
-# Add a `release: types: [published]` trigger once the first upload works.
+# Publishes to PyPI with trusted publishing (OIDC), so no API token is stored.
+# PyPI lists this repository as a trusted publisher for the project
+# `morningdaw-update`, workflow `publish.yml`, environment `pypi`.
+# Publishing a GitHub release uploads that version; the manual trigger exists
+# for re-runs and for the first upload.
 on:
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:

@@ -33,6 +33,8 @@ First public release.
   installers are kept.
 - An offline test suite and a CI matrix on `windows-latest` and `ubuntu-latest`,
   including a Linux platform-selection job.
+- Published to PyPI as `morningdaw-update`, installable with
+  `uv tool install morningdaw-update`.
 
 ### Security
 

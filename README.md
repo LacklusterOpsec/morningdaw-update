@@ -1,5 +1,7 @@
 # morningdaw-update
 
+[![PyPI](https://img.shields.io/pypi/v/morningdaw-update.svg)](https://pypi.org/project/morningdaw-update/)
+
 Keeps [MorningDAW](https://edu.morningdewmedia.com/product/morningdaw) up to date
 without opening the store, signing in, and clicking download.
 
@@ -56,15 +58,15 @@ manage.
 Or install it as a command:
 
 ```powershell
-uv tool install .                                                      # from a clone
-uv tool install git+https://github.com/LacklusterOpsec/morningdaw-update
+uv tool install morningdaw-update
+uv tool install git+https://github.com/LacklusterOpsec/morningdaw-update  # latest commit
 morningdaw-update check
 ```
 
 To try it without installing anything:
 
 ```powershell
-uvx --from git+https://github.com/LacklusterOpsec/morningdaw-update morningdaw-update check
+uvx morningdaw-update check
 ```
 
 The package ships three modules (`morningdaw_update`, `morningdaw_tui`,
