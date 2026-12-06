@@ -56,8 +56,15 @@ manage.
 Or install it as a command:
 
 ```powershell
-uv tool install .
+uv tool install .                                                      # from a clone
+uv tool install git+https://github.com/LacklusterOpsec/morningdaw-update
 morningdaw-update check
+```
+
+To try it without installing anything:
+
+```powershell
+uvx --from git+https://github.com/LacklusterOpsec/morningdaw-update morningdaw-update check
 ```
 
 The package ships three modules (`morningdaw_update`, `morningdaw_tui`,
@@ -91,6 +98,8 @@ The window that shows installed vs. newest version, pending install, whether
 MorningDAW is running, the signed-in account, the health verdict and the last
 successful run — and can act on them: **Update now**, **Sign in**, **Rollback**
 and **Install file…**, plus **Changelog** and **Refresh**.
+
+![The morningdaw-update window](docs/window.png)
 
 Every action calls the engine function the CLI uses, so outcomes and exit codes
 match the command line; the window never writes `state.json` itself. Long work
@@ -209,3 +218,9 @@ on Linux — never in a file.
   for each update rather than storing a token.
 - If the account has 2FA enabled, the scheduled run cannot complete the login;
   it exits `40` and the TUI or an interactive `run` will prompt for the code.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Report security problems privately as described in
+[SECURITY.md](SECURITY.md); never paste credentials or session tokens into an
+issue.

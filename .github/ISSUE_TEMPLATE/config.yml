@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security report
+    url: https://github.com/LacklusterOpsec/morningdaw-update/security/advisories/new
+    about: Report a vulnerability privately instead of opening an issue.
+  - name: MorningDAW itself
+    url: https://edu.morningdewmedia.com/product/morningdaw
+    about: For the DAW, your account, or the store, contact Morningdew Media. This tool is not affiliated with them.
