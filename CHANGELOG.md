@@ -4,6 +4,13 @@ Notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-26
+
+### Fixed
+
+- The README screenshot now uses an absolute raw GitHub URL, so it renders in
+  the PyPI project description instead of breaking as a relative path.
+
 ## [0.1.0] - 2026-12-06
 
 First public release.
@@ -44,4 +51,5 @@ First public release.
   a failed installer leaves the update pending rather than recording success.
 - The project ships under the MIT licence.
 
+[0.1.1]: https://github.com/LacklusterOpsec/morningdaw-update/releases/tag/v0.1.1
 [0.1.0]: https://github.com/LacklusterOpsec/morningdaw-update/releases/tag/v0.1.0

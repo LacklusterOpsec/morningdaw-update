@@ -101,7 +101,7 @@ MorningDAW is running, the signed-in account, the health verdict and the last
 successful run — and can act on them: **Update now**, **Sign in**, **Rollback**
 and **Install file…**, plus **Changelog** and **Refresh**.
 
-![The morningdaw-update window](docs/window.png)
+![The morningdaw-update window](https://raw.githubusercontent.com/LacklusterOpsec/morningdaw-update/main/docs/window.png)
 
 Every action calls the engine function the CLI uses, so outcomes and exit codes
 match the command line; the window never writes `state.json` itself. Long work
