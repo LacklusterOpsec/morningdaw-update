@@ -40,7 +40,7 @@ The version check is anonymous, so the daily run touches no credentials unless
 there is actually something to install. The download is an authenticated POST
 that streams a zip — there is no signed URL to expire.
 
-Full details, including the exact form fields, are in [docs/api.md](docs/api.md).
+Full details, including the exact form fields, are in [docs/api.md](https://github.com/LacklusterOpsec/morningdaw-update/blob/main/docs/api.md).
 
 ## Install
 
@@ -85,7 +85,7 @@ both work after installation.
 | `status` | Show installed, latest, pending, account, health, last error. |
 | `schedule` | Register the daily run: a Windows scheduled task, or a systemd user timer on Linux. |
 | `tui` | Interactive control panel. |
-| `gui` | Read-only desktop window: status, check, changelog. |
+| `gui` | Desktop window: status, check, changelog, update, sign in, rollback, install a file. |
 
 Exit codes: `0` up to date, `10` installed, `20` deferred (DAW running),
 `30` error, `40` needs a 2FA code.
@@ -223,6 +223,6 @@ on Linux — never in a file.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Report security problems privately as described in
-[SECURITY.md](SECURITY.md); never paste credentials or session tokens into an
+MIT — see [LICENSE](https://github.com/LacklusterOpsec/morningdaw-update/blob/main/LICENSE). Report security problems privately as described in
+[SECURITY.md](https://github.com/LacklusterOpsec/morningdaw-update/blob/main/SECURITY.md); never paste credentials or session tokens into an
 issue.

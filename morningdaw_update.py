@@ -24,7 +24,7 @@ without a browser:
     status     print current state
     schedule   register / remove the daily run (Task Scheduler, or systemd timer)
     tui        interactive terminal UI
-    gui        read-only desktop window
+    gui        desktop window: status, check, changelog and actions
 
 Exit codes (for the scheduler):
     0   no update available
@@ -372,12 +372,17 @@ def _notify_toast(title: str, message: str) -> bool:
     return _powershell(script, timeout=30)
 
 
-def notify(title: str, message: str) -> None:
-    """Best effort through whatever channel this platform has."""
+def notify(title: str, message: str) -> bool:
+    """Best effort through whatever channel this platform has.
+
+    True only when the platform reports that something was actually delivered,
+    so a failed toast does not silence the reminder for days.
+    """
     try:
-        PLATFORM.notify(title, message)
+        return bool(PLATFORM.notify(title, message))
     except Exception as exc:  # noqa: BLE001 - a notification may never break a run
         log.warning("notification failed: %s", exc)
+        return False
 
 
 def _notification_text(state: State, health: Health, prior: Health | None = None) -> tuple[str, str]:
@@ -430,9 +435,12 @@ def maybe_notify(
     title, message = _notification_text(state, health, prior)
     deliver = deliver or notify
     try:
-        deliver(title, message)
+        delivered = deliver(title, message)
     except Exception as exc:  # noqa: BLE001 - delivery must not change the outcome
         log.warning("could not deliver the notification: %s", exc)
+        return False
+    if delivered is False:
+        log.warning("notification was not delivered; the next run will try again")
         return False
 
     state.last_notified_fingerprint = health.fingerprint
@@ -450,6 +458,14 @@ def maybe_notify(
 def setup_logging(verbose: bool = False, quiet: bool = False) -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s  %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
+    # Called again by the TUI on every update; drop the previous handlers so
+    # lines are not duplicated and file handles do not pile up.
+    for handler in list(log.handlers):
+        log.removeHandler(handler)
+        try:
+            handler.close()
+        except Exception:  # noqa: BLE001
+            pass
     file_handler = logging.FileHandler(
         LOG_DIR / f"run-{datetime.now():%Y%m%d}.log", encoding="utf-8"
     )
@@ -614,6 +630,29 @@ def _json_body(response: httpx.Response) -> dict[str, Any]:
         raise UpdaterError(f"malformed JSON from server: {exc}") from exc
 
 
+PLATFORM_ALIASES = {
+    "windows": ("windows", "win"),
+    "linux": ("linux",),
+    "macos": ("macos", "mac", "osx", "darwin"),
+}
+
+
+def _platform_aliases(key: str | None = None) -> tuple[str, ...]:
+    key = key or PLATFORM_KEY
+    aliases = PLATFORM_ALIASES.get(key)
+    if not aliases:
+        raise UpdaterError(f"there is no platform mapping for {key!r}")
+    return aliases
+
+
+def _matches_platform(entry: dict[str, Any], aliases: tuple[str, ...]) -> bool:
+    """Match whole words, so 'win' cannot match 'darwin'."""
+    platform = str(entry.get("platform") or entry.get("software_platform") or "").lower()
+    name = str(entry.get("name") or entry.get("software_name") or "").lower()
+    tokens = set(re.findall(r"[a-z0-9]+", f"{platform} {name}"))
+    return any(alias in tokens for alias in aliases)
+
+
 # --------------------------------------------------------------------------
 # feed
 # --------------------------------------------------------------------------
@@ -648,12 +687,17 @@ def product_from_feed(feed: dict[str, Any]) -> dict[str, Any]:
     raise UpdaterError(f"product {PRODUCT_CODE} not found in feed")
 
 
-def windows_item(product: dict[str, Any]) -> dict[str, Any]:
+def feed_item_for_platform(product: dict[str, Any], key: str | None = None) -> dict[str, Any]:
+    key = key or PLATFORM_KEY
+    aliases = _platform_aliases(key)
     for item in product.get("items") or []:
-        platform = str(item.get("software_platform") or "").lower()
-        if "win" in platform:
+        if _matches_platform(item, aliases):
             return item
-    raise UpdaterError("no Windows build in the feed")
+    raise UpdaterError(f"no {key} build in the feed")
+
+
+def windows_item(product: dict[str, Any]) -> dict[str, Any]:
+    return feed_item_for_platform(product, "windows")
 
 
 @dataclass
@@ -669,8 +713,8 @@ class Release:
         return f"{self.version} (build {self.build})" if self.build else self.version
 
 
-def latest_release(feed: dict[str, Any]) -> Release:
-    item = windows_item(product_from_feed(feed))
+def latest_release(feed: dict[str, Any], key: str | None = None) -> Release:
+    item = feed_item_for_platform(product_from_feed(feed), key)
     latest = item.get("latest_version") or {}
     version = str(latest.get("version_label") or "").strip()
     if not version:
@@ -855,25 +899,14 @@ def fetch_library(session: Session, user_id: int) -> list[dict[str, Any]]:
     return data if isinstance(data, list) else []
 
 
-PLATFORM_ALIASES = {
-    "windows": ("windows", "win"),
-    "linux": ("linux",),
-    "macos": ("mac", "osx", "darwin"),
-}
-
-
 def library_entry_for_platform(
     library: list[dict[str, Any]], key: str | None = None
 ) -> dict[str, Any]:
     """Pick the entry that belongs to this machine, never another platform's."""
     key = key or PLATFORM_KEY
-    aliases = PLATFORM_ALIASES.get(key)
-    if not aliases:
-        raise UpdaterError(f"there is no library mapping for platform {key!r}")
+    aliases = _platform_aliases(key)
     for entry in library:
-        platform = str(entry.get("platform") or entry.get("software_platform") or "").lower()
-        name = str(entry.get("name") or "").lower()
-        if any(alias in platform or alias in name for alias in aliases):
+        if _matches_platform(entry, aliases):
             return entry
     raise UpdaterError(f"no {key} build in the user library")
 
@@ -1072,8 +1105,9 @@ class Platform:
     def remove_schedule(self) -> None:
         raise UpdaterError(f"the daily task is not implemented for {self.key}")
 
-    def notify(self, title: str, message: str) -> None:
+    def notify(self, title: str, message: str) -> bool:
         log.info("%s: %s", title, message.replace("\n", " | "))
+        return True
 
 
 class WindowsPlatform(Platform):
@@ -1116,12 +1150,15 @@ class WindowsPlatform(Platform):
         )
         print("Scheduled task removed.")
 
-    def notify(self, title: str, message: str) -> None:
+    def notify(self, title: str, message: str) -> bool:
+        delivered = False
         for channel in (_notify_event_log, _notify_toast):
             try:
-                channel(title, message)
+                if channel(title, message):
+                    delivered = True
             except Exception as exc:  # noqa: BLE001 - a notification may never break a run
                 log.warning("%s failed: %s", channel.__name__, exc)
+        return delivered
 
 
 class LinuxPlatform(Platform):
@@ -1167,6 +1204,7 @@ class LinuxPlatform(Platform):
         previous = target.parent / f".{target.name}.old"
         shutil.rmtree(staging, ignore_errors=True)
         staging.mkdir(parents=True)
+        swapped = False
         try:
             with tarfile.open(archives[0]) as archive:
                 try:
@@ -1180,14 +1218,18 @@ class LinuxPlatform(Platform):
             shutil.rmtree(previous, ignore_errors=True)
             if target.exists():
                 target.rename(previous)
-            payload.rename(target)
-        except Exception:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
+            try:
+                payload.rename(target)
+            except Exception:
+                # Put the old install back before the staging copy is removed.
+                if previous.exists() and not target.exists():
+                    previous.rename(target)
+                raise
+            swapped = True
         finally:
-            shutil.rmtree(previous, ignore_errors=True)
-            if staging.exists() and not any(staging.iterdir()):
-                shutil.rmtree(staging, ignore_errors=True)
+            shutil.rmtree(staging, ignore_errors=True)
+            if swapped:
+                shutil.rmtree(previous, ignore_errors=True)
         binary = target / "app" / self.binary_name
         binary.chmod(binary.stat().st_mode | 0o755)
         self._link(binary)
@@ -1243,16 +1285,18 @@ class LinuxPlatform(Platform):
         _run(["systemctl", "--user", "daemon-reload"], check=False)
         print("Scheduled task removed.")
 
-    def notify(self, title: str, message: str) -> None:
+    def notify(self, title: str, message: str) -> bool:
         try:
             result = subprocess.run(
                 ["notify-send", title, message], capture_output=True, timeout=15
             )
         except (OSError, subprocess.SubprocessError) as exc:
             log.warning("notify-send unavailable: %s", exc)
-            return
+            return False
         if result.returncode != 0:
             log.warning("notify-send exited %s", result.returncode)
+            return False
+        return True
 
 
 def _run(command: list[str], check: bool = True) -> None:
@@ -1267,12 +1311,19 @@ def _run(command: list[str], check: bool = True) -> None:
         )
 
 
+class UnsupportedPlatform(Platform):
+    """A platform with no implementation; its refusals name the platform."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+
+
 PLATFORM: Platform = (
     WindowsPlatform()
     if PLATFORM_KEY == "windows"
     else LinuxPlatform()
     if PLATFORM_KEY == "linux"
-    else Platform()
+    else UnsupportedPlatform(PLATFORM_KEY)
 )
 
 
@@ -1520,6 +1571,11 @@ def run_update(
         state.record("error", message=str(exc))
         log.error("%s", exc)
         code = EXIT_ERROR
+    except Exception as exc:  # noqa: BLE001 - a crash must still be recorded and reported
+        state.last_error = f"{type(exc).__name__}: {exc}"
+        state.record("error", message=state.last_error)
+        log.exception("unexpected failure")
+        code = EXIT_ERROR
 
     if not dry_run:
         record_outcome(state, code)
@@ -1570,6 +1626,19 @@ def _run_attempt(
     library_filename = str(library_version.get("filename") or "")
     library_label = str(library_version.get("version_label") or release.version)
     log.info("library version %s (id %s)", library_label, version_id)
+
+    if not version_newer(library_label, installed["version"]):
+        # The public feed can be ahead of the account's library; never
+        # re-download the same build, and never downgrade.
+        log.info(
+            "the library's newest build (%s) is not newer than the installed %s; nothing to do",
+            library_label,
+            installed["version"] or "unknown",
+        )
+        state.latest_version = library_label
+        state.last_error = None
+        state.last_run = now_iso()
+        return EXIT_OK
 
     build = build_from_filename(library_filename) or release.build
     state.latest_build = build
@@ -1860,7 +1929,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("tui", help="interactive terminal UI")
     p.set_defaults(func=cmd_tui)
 
-    p = sub.add_parser("gui", help="open the desktop window (read-only)")
+    p = sub.add_parser("gui", help="open the desktop window: status, check, changelog and actions")
     p.add_argument("--selftest", action="store_true", help="print one status reading and exit")
     p.set_defaults(func=cmd_gui)
 
@@ -1877,6 +1946,9 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     except UpdaterError as exc:
         log.error("%s", exc)
+        return EXIT_ERROR
+    except Exception as exc:  # noqa: BLE001 - a traceback is not an exit code
+        log.exception("unexpected failure: %s", exc)
         return EXIT_ERROR
 
 

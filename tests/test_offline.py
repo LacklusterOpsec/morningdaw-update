@@ -31,7 +31,16 @@ FEED = {
                         "version_sort": 179,
                         "description": "**Arrangement**\n* Fixed things.",
                     },
-                }
+                },
+                {
+                    "software_id": 15,
+                    "software_platform": "linux",
+                    "latest_version": {
+                        "version_label": "1.7.7",
+                        "version_sort": 179,
+                        "description": "**Arrangement**\n* Fixed things.",
+                    },
+                },
             ],
         }
     ],
@@ -556,12 +565,17 @@ def test_cmd_run_reports_codes_and_records_outcomes() -> None:
             {
                 "code": "MORNINGDAW",
                 "items": [
-                    {"software_platform": "windows", "latest_version": {"version_label": "1.9.0"}}
+                    {"software_platform": "windows", "latest_version": {"version_label": "1.9.0"}},
+                    {"software_platform": "linux", "latest_version": {"version_label": "1.9.0"}},
                 ],
             }
         ],
     }
     session = m.Session(token="stub", user_id=12345)
+    library_190 = [
+        {**LIBRARY[0], "latest_version": {**LIBRARY[0]["latest_version"], "version_label": "1.9.0"}},
+        {**LIBRARY[1], "latest_version": {**LIBRARY[1]["latest_version"], "version_label": "1.9.0"}},
+    ]
 
     def fake_sign_in(state, interactive=True, twofa=None):
         state.user_id = session.user_id
@@ -577,7 +591,7 @@ def test_cmd_run_reports_codes_and_records_outcomes() -> None:
             read_installed=lambda: {"version": "1.8.1", "build": None, "location": "", "uninstall": None},
             fetch_feed=lambda force=False: update_feed,
             sign_in=fake_sign_in,
-            fetch_library=lambda session_, user_id: LIBRARY,
+            fetch_library=lambda session_, user_id: library_190,
             save_zip_name=lambda label, build, filename: tmp / "x.zip",
             download_installer=fake_download,
             verify_zip=lambda path: {"sha256": "0" * 64, "checksum_ok": True, "notes": []},
@@ -1190,6 +1204,163 @@ def test_no_personal_email_in_the_repo() -> None:
         if pattern.search(text):
             offenders.append(str(path.relative_to(root)))
     assert not offenders, f"personal addresses found in: {offenders}"
+
+
+def test_latest_release_follows_the_platform() -> None:
+    feed = {
+        "data": [
+            {
+                "code": "MORNINGDAW",
+                "items": [
+                    {"software_platform": "windows", "latest_version": {"version_label": "1.9.8"}},
+                    {"software_platform": "linux", "latest_version": {"version_label": "1.9.9"}},
+                    {"software_platform": "universal", "latest_version": {"version_label": "9.9.9"}},
+                ],
+            }
+        ]
+    }
+    assert m.latest_release(feed, "windows").version == "1.9.8"
+    linux = m.latest_release(feed, "linux")
+    assert linux.version == "1.9.9"
+    assert linux.platform == "linux"
+    try:
+        m.latest_release(feed, "macos")
+    except m.UpdaterError as exc:
+        assert "macos" in str(exc)
+    else:
+        raise AssertionError("a missing platform build was not refused")
+
+
+def test_platform_matching_uses_whole_words() -> None:
+    mac = {"platform": "darwin", "name": "MorningDAW (Mac)"}
+    assert not m._matches_platform(mac, m.PLATFORM_ALIASES["windows"])
+    assert m._matches_platform(mac, m.PLATFORM_ALIASES["macos"])
+    assert not m._matches_platform({"platform": "universal"}, m.PLATFORM_ALIASES["windows"])
+
+
+def test_linux_payload_failure_restores_the_previous_install() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        target = root / "install"
+        (target / "app").mkdir(parents=True)
+        (target / "app" / "morningdaw").write_bytes(b"old-binary")
+
+        payload = root / "payload" / "MorningDAW-2.0.0-build-2-Linux-x86_64"
+        (payload / "app").mkdir(parents=True)
+        (payload / "app" / "morningdaw").write_bytes(b"new-binary")
+        work = root / "work"
+        work.mkdir()
+        with tarfile.open(work / "payload.tar.xz", "w:xz") as tar:
+            tar.add(payload, arcname=payload.name)
+
+        linux = m.LinuxPlatform()
+        linux._link = lambda binary: None
+        real_rename = Path.rename
+
+        def flaky(self, dst):
+            if self.name == payload.name and Path(dst) == target:
+                raise OSError("simulated swap failure")
+            return real_rename(self, dst)
+
+        with env(MORNINGDAW_APP_DIR=str(target)), patched_on(Path, rename=flaky):
+            try:
+                linux.apply_payload(work, 60)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("a failed swap was swallowed")
+            assert (target / "app" / "morningdaw").read_bytes() == b"old-binary"
+            assert not (root / ".install.old").exists()
+
+
+def test_run_update_records_unexpected_errors() -> None:
+    def boom():
+        raise OSError("disk unreadable")
+
+    with app_dir():
+        with patched(read_installed=boom):
+            state = m.State()
+            assert m.run_update(state, interactive=False, no_notify=True) == m.EXIT_ERROR
+            assert "disk unreadable" in (state.last_error or "")
+            assert state.last_success is None
+            assert state.consecutive_failures == 1
+
+
+def test_failed_notification_is_not_recorded_as_delivered() -> None:
+    state = m.State(consecutive_failures=1, last_error="boom")
+    assert m.maybe_notify(state, m.EXIT_ERROR, deliver=lambda title, message: False) is False
+    assert state.last_notified_at is None
+    assert state.last_notified_fingerprint is None
+
+
+def test_setup_logging_does_not_stack_handlers() -> None:
+    with app_dir():
+        try:
+            m.setup_logging(quiet=True)
+            assert len(m.log.handlers) == 1
+            m.setup_logging(quiet=True)
+            assert len(m.log.handlers) == 1
+        finally:
+            for handler in list(m.log.handlers):
+                m.log.removeHandler(handler)
+                handler.close()
+
+
+def test_run_skips_when_the_library_is_not_newer() -> None:
+    feed = {
+        "data": [
+            {
+                "code": "MORNINGDAW",
+                "items": [
+                    {"software_platform": "windows", "latest_version": {"version_label": "1.9.9"}},
+                    {"software_platform": "linux", "latest_version": {"version_label": "1.9.9"}},
+                ],
+            }
+        ]
+    }
+    session = m.Session(token="stub", user_id=12345)
+    installed = {"version": "1.8.1", "build": None, "location": "", "uninstall": None}
+    library = [
+        {
+            "software_id": 13,
+            "name": "MorningDAW (WIN)",
+            "platform": "windows",
+            "latest_version": {"id": 1, "version_label": "1.8.1", "filename": "x.zip"},
+        },
+        {
+            "software_id": 15,
+            "name": "MorningDAW (Linux)",
+            "platform": "linux",
+            "latest_version": {"id": 2, "version_label": "1.8.1", "filename": "x-linux.zip"},
+        },
+    ]
+
+    def fake_sign_in(state, interactive=True, twofa=None):
+        state.user_id = 12345
+        return session
+
+    def should_not_download(*args, **kwargs):
+        raise AssertionError("downloaded a build that is not newer than the installed one")
+
+    with app_dir():
+        with patched(
+            read_installed=lambda: installed,
+            fetch_feed=lambda force=False: feed,
+            sign_in=fake_sign_in,
+            fetch_library=lambda session_, user_id: library,
+            download_installer=should_not_download,
+        ):
+            assert m.cmd_run(_run_args()) == m.EXIT_OK
+
+
+def test_unsupported_platform_names_itself() -> None:
+    unsupported = m.UnsupportedPlatform("macos")
+    try:
+        unsupported.read_installed()
+    except m.UpdaterError as exc:
+        assert "macos" in str(exc)
+    else:
+        raise AssertionError("an unsupported platform did not refuse")
 
 
 def main() -> int:

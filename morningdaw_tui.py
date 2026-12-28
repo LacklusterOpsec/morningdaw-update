@@ -6,14 +6,47 @@ Kept separate from the engine so the scheduler path never imports Textual.
 from __future__ import annotations
 
 import logging
+import threading
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Button, Footer, Header, RichLog, Static
+from textual.screen import ModalScreen
+from textual.widgets import Button, Footer, Header, Input, RichLog, Static
 
 import morningdaw_update as engine
 
 log = logging.getLogger("morningdaw-update.tui")
+
+
+class TwoFactorScreen(ModalScreen[str | None]):
+    """Ask for a 2FA code without leaving Textual's terminal control."""
+
+    CSS = """
+    TwoFactorScreen { align: center middle; }
+    #code-box { width: 44; height: auto; padding: 1 2; border: round $accent; background: $surface; }
+    #code-input { margin: 1 0; }
+    """
+
+    BINDINGS = [("escape", "cancel", "Cancel")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="code-box"):
+            yield Static("This account needs a two-factor code.")
+            yield Input(id="code-input", placeholder="6-digit code")
+            yield Button("Confirm", id="code-ok", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#code-input", Input).focus()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "code-ok":
+            self.dismiss(self.query_one("#code-input", Input).value)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
 
 class UpdaterApp(App):
@@ -80,6 +113,23 @@ class UpdaterApp(App):
     def write(self, message: str) -> None:
         self.query_one("#log", RichLog).write(message)
 
+    def ask_code(self, challenge: str) -> str:
+        """Runs on the worker thread; the dialog itself runs on the UI thread."""
+        answer: dict[str, str | None] = {}
+        done = threading.Event()
+
+        def got(value: str | None) -> None:
+            answer["code"] = value
+            done.set()
+
+        self.call_from_thread(self.push_screen, TwoFactorScreen(), got)
+        if not done.wait(120):
+            raise engine.UpdaterError("no second-factor code was supplied in time")
+        code = (answer.get("code") or "").strip()
+        if not code:
+            raise engine.UpdaterError("no second-factor code was supplied")
+        return code
+
     # -- actions ---------------------------------------------------------
 
     def action_check(self) -> None:
@@ -106,7 +156,12 @@ class UpdaterApp(App):
 
     def _update(self) -> None:
         self.call_from_thread(self.write, "[cyan]Starting update…[/cyan]")
-        code = engine.main(["run", "--interactive"])
+        try:
+            code = engine.run_update(engine.State.load(), twofa=self.ask_code)
+        except Exception as exc:  # noqa: BLE001 - surfaced to the user
+            self.call_from_thread(self.write, f"[red]Update failed:[/red] {exc}")
+            self.call_from_thread(self.refresh_status)
+            return
         meaning = {
             engine.EXIT_OK: "already up to date",
             engine.EXIT_UPDATED: "installed",
