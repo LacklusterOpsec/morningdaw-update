@@ -4,12 +4,39 @@ Notable changes to this project are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-27
+
+### Fixed
+
+- The fallback installer filename now uses the platform label (`Linux`, `macOS`)
+  instead of always `Windows`.
+- A failed download removes its `.part` file instead of leaving it behind.
+- Manual `install` and `rollback` record their outcome, so they clear a deferral
+  or failure streak like a scheduled run does.
+- `verify_zip` only treats `.sha256`/`.sha256sum` files, checksum-named files,
+  or lines that pair a hash with a file in the archive as checksums; a hash
+  mentioned in a README no longer refuses the install.
+- Launching `morningdaw_gui.py` directly now configures logging.
+
 ## [0.1.1] - 2026-12-26
 
 ### Fixed
 
-- The README screenshot now uses an absolute raw GitHub URL, so it renders in
-  the PyPI project description instead of breaking as a relative path.
+- The README screenshot and documentation links now use absolute GitHub URLs,
+  so they render in the PyPI project description instead of breaking as
+  relative paths. The desktop window is no longer described as read-only.
+- The version check selects the feed entry for the running platform rather than
+  always the Windows one.
+- A failed Linux payload swap restores the previous install instead of deleting
+  both copies.
+- Unexpected errors are recorded as `EXIT_ERROR` with state, counters and a
+  notification, rather than escaping as a traceback.
+- The TUI asks for a 2FA code in a Textual dialog and no longer stacks logging
+  handlers on each update.
+- A failed notification is no longer recorded as delivered.
+- A run skips installing when the account's library is not newer than the
+  installed build; unsupported platforms name themselves in refusals.
+- `uv.lock` is synced to the project version.
 
 ## [0.1.0] - 2026-12-06
 
@@ -51,5 +78,6 @@ First public release.
   a failed installer leaves the update pending rather than recording success.
 - The project ships under the MIT licence.
 
+[0.1.2]: https://github.com/LacklusterOpsec/morningdaw-update/releases/tag/v0.1.2
 [0.1.1]: https://github.com/LacklusterOpsec/morningdaw-update/releases/tag/v0.1.1
 [0.1.0]: https://github.com/LacklusterOpsec/morningdaw-update/releases/tag/v0.1.0

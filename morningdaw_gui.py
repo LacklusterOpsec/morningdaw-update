@@ -670,7 +670,10 @@ class UpdaterWindow(tk.Tk):
             verify = engine.verify_zip(target)
             if verify.get("checksum_ok") is False:
                 raise engine.UpdaterError("checksum mismatch; refusing to install")
-            code = engine.install_zip(target, engine.State.load(), force=True)
+            state = engine.State.load()
+            code = engine.install_zip(target, state, force=True)
+            engine.record_outcome(state, code)
+            state.save()
             self._post(lambda finished=code: self._finish_install(finished, None))
         except Exception as exc:  # noqa: BLE001
             self._post(lambda error=exc: self._finish_install(None, error))
@@ -806,6 +809,9 @@ def run_selftest() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
+    if not engine.log.handlers:
+        # Started directly (python morningdaw_gui.py), not through the CLI.
+        engine.setup_logging(quiet=True)
     if "--selftest" in argv:
         return run_selftest()
     if not acquire_mutex():

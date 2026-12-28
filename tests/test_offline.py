@@ -190,6 +190,32 @@ def test_download_reports_progress_in_bytes() -> None:
     assert seen[-1][1] == sum(map(len, chunks))
 
 
+class _FailingResponse(_FakeResponse):
+    def __init__(self, headers):
+        super().__init__([], headers)
+
+    def iter_bytes(self, size):
+        yield b"x" * 4096
+        raise OSError("connection reset")
+
+
+def test_failed_download_removes_the_part_file() -> None:
+    session = m.Session(token="t", user_id=1)
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "build.zip"
+        with patched(
+            _client=lambda: _FakeClient(_FailingResponse({"content-type": "application/zip"}))
+        ):
+            try:
+                m.download_installer(session, 1, 294, dest)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("a broken download was accepted")
+        assert not dest.exists()
+        assert not (Path(tmp) / "build.zip.part").exists()
+
+
 def test_2fa_shape() -> None:
     assert LOGIN_2FA["status"] == "NEEDS_2FA"
     assert LOGIN_2FA["data"]["challenge"] == "abc123"
@@ -206,8 +232,16 @@ def test_zip_name() -> None:
         "1.7.7", "3621054", "MorningDAW-1.7.7-build-3621054-Windows-x64.zip"
     )
     assert path.name == "MorningDAW-1.7.7-build-3621054-Windows-x64.zip"
-    fallback = m.save_zip_name("1.7.7", "3621054", None)
+    fallback = m.save_zip_name("1.7.7", "3621054", None, platform="windows")
     assert fallback.name == "MorningDAW-1.7.7-build3621054-Windows.zip"
+    assert (
+        m.save_zip_name("1.7.7", "3621054", None, platform="linux").name
+        == "MorningDAW-1.7.7-build3621054-Linux.zip"
+    )
+    assert (
+        m.save_zip_name("1.7.7", None, None, platform="macos").name
+        == "MorningDAW-1.7.7-macOS.zip"
+    )
 
 def test_rollback_matches_by_version_not_substring() -> None:
     with app_dir() as tmp:
@@ -1361,6 +1395,84 @@ def test_unsupported_platform_names_itself() -> None:
         assert "macos" in str(exc)
     else:
         raise AssertionError("an unsupported platform did not refuse")
+
+
+def test_verify_zip_ignores_hashes_in_a_non_checksum_text_file() -> None:
+    import hashlib as _hashlib
+
+    payload = b"installer bytes"
+    with tempfile.TemporaryDirectory() as tmp:
+        harmless = Path(tmp) / "readme.zip"
+        with zipfile.ZipFile(harmless, "w") as archive:
+            archive.writestr("MorningDAW-1.9.0-build-1-Windows-x64.exe", payload)
+            archive.writestr("README.txt", "an old hash was " + "a" * 64 + "\n")
+        assert m.verify_zip(harmless)["checksum_ok"] is None
+
+        digest = _hashlib.sha256(payload).hexdigest()
+        named = Path(tmp) / "named.zip"
+        with zipfile.ZipFile(named, "w") as archive:
+            archive.writestr("MorningDAW-1.9.0-build-1-Windows-x64.exe", payload)
+            archive.writestr(
+                "checksums.txt", f"{digest}  MorningDAW-1.9.0-build-1-Windows-x64.exe\n"
+            )
+        assert m.verify_zip(named)["checksum_ok"] is True
+
+        tampered = Path(tmp) / "tampered.zip"
+        with zipfile.ZipFile(tampered, "w") as archive:
+            archive.writestr("MorningDAW-1.9.0-build-1-Windows-x64.exe", b"tampered")
+            archive.writestr(
+                "checksums.txt", f"{digest}  MorningDAW-1.9.0-build-1-Windows-x64.exe\n"
+            )
+        assert m.verify_zip(tampered)["checksum_ok"] is False
+
+
+def test_manual_install_and_rollback_record_outcomes() -> None:
+    with app_dir() as tmp:
+        installers = tmp / "installers"
+        installers.mkdir()
+        kept = installers / "MorningDAW-1.8.1-build-9-Windows-x64.zip"
+        kept.write_bytes(b"PK")
+        given = tmp / "given.zip"
+        given.write_bytes(b"PK")
+
+        with patched(
+            INSTALLER_DIR=installers,
+            install_zip=lambda path, state, force=False: m.EXIT_UPDATED,
+            verify_zip=lambda path: {"sha256": "0" * 64, "checksum_ok": True, "notes": []},
+        ):
+            m.State(consecutive_deferrals=2, consecutive_failures=1, latest_version="1.8.1").save()
+            code = m.cmd_install(m.build_parser().parse_args(["install", "--zip", str(given)]))
+            assert code == m.EXIT_UPDATED
+            saved = m.State.load()
+            assert saved.consecutive_deferrals == 0
+            assert saved.consecutive_failures == 0
+            assert saved.last_success is not None
+
+            m.State(consecutive_deferrals=2, consecutive_failures=1, latest_version="1.8.1").save()
+            code = m.cmd_rollback(
+                m.build_parser().parse_args(["rollback", "--version", "1.8.1"])
+            )
+            assert code == m.EXIT_UPDATED
+            saved = m.State.load()
+            assert saved.consecutive_deferrals == 0
+            assert saved.consecutive_failures == 0
+
+
+def test_gui_direct_launch_configures_logging() -> None:
+    gui = _gui_module()
+    if gui is None:
+        return
+    with app_dir():
+        m.log.handlers.clear()
+        try:
+            with patched_on(gui, run_selftest=lambda: 0):
+                assert gui.main(["--selftest"]) == 0
+            assert len(m.log.handlers) == 1
+            assert isinstance(m.log.handlers[0], logging.FileHandler)
+        finally:
+            for handler in list(m.log.handlers):
+                m.log.removeHandler(handler)
+                handler.close()
 
 
 def main() -> int:

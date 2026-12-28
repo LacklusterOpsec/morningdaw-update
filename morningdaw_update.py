@@ -932,34 +932,38 @@ def download_installer(session: Session, user_id: int, version_id: int, dest: Pa
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = dest.with_suffix(dest.suffix + ".part")
 
-    with _client() as client:
-        with client.stream("POST", LIBRARY_URL, headers=headers, **_form(fields)) as response:
-            if response.status_code != 200:
-                raise UpdaterError(f"download returned HTTP {response.status_code}")
-            content_type = response.headers.get("content-type", "").lower()
-            if "text/html" in content_type or "application/json" in content_type:
-                response.read()
-                text = response.text.strip()
-                try:
-                    body_body = json.loads(text)
-                    message = body_body.get("result") or body_body.get("status") or text
-                except json.JSONDecodeError:
-                    message = text[:200]
-                raise UpdaterError(f"download refused: {message}")
-            total = int(response.headers.get("content-length") or 0) or None
-            received = 0
-            with partial.open("wb") as handle:
-                for chunk in response.iter_bytes(1024 * 256):
-                    handle.write(chunk)
-                    received += len(chunk)
-                    if progress is not None:
-                        progress(received, total)
+    try:
+        with _client() as client:
+            with client.stream("POST", LIBRARY_URL, headers=headers, **_form(fields)) as response:
+                if response.status_code != 200:
+                    raise UpdaterError(f"download returned HTTP {response.status_code}")
+                content_type = response.headers.get("content-type", "").lower()
+                if "text/html" in content_type or "application/json" in content_type:
+                    response.read()
+                    text = response.text.strip()
+                    try:
+                        body_body = json.loads(text)
+                        message = body_body.get("result") or body_body.get("status") or text
+                    except json.JSONDecodeError:
+                        message = text[:200]
+                    raise UpdaterError(f"download refused: {message}")
+                total = int(response.headers.get("content-length") or 0) or None
+                received = 0
+                with partial.open("wb") as handle:
+                    for chunk in response.iter_bytes(1024 * 256):
+                        handle.write(chunk)
+                        received += len(chunk)
+                        if progress is not None:
+                            progress(received, total)
 
-    size = partial.stat().st_size
-    if size < 1024:
+        size = partial.stat().st_size
+        if size < 1024:
+            raise UpdaterError(f"downloaded file is suspiciously small ({size} bytes)")
+        partial.replace(dest)
+    except BaseException:
+        # Never leave a half-written download behind for the next attempt to trip over.
         partial.unlink(missing_ok=True)
-        raise UpdaterError(f"downloaded file is suspiciously small ({size} bytes)")
-    partial.replace(dest)
+        raise
     log.info("downloaded %s (%.1f MB)", dest.name, size / 1_048_576)
     return dest
 
@@ -977,6 +981,19 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+_CHECKSUM_LINE = re.compile(r"^\s*([0-9a-fA-F]{64})\s+\*?(\S+)\s*$", re.M)
+
+
+def _named_checksum_pairs(text: str, names: list[str]) -> list[tuple[str, str]]:
+    """'<sha256>  <filename>' lines whose filename is actually in the archive."""
+    by_basename = {Path(name).name: name for name in names}
+    return [
+        (digest.lower(), by_basename[Path(candidate).name])
+        for digest, candidate in _CHECKSUM_LINE.findall(text)
+        if Path(candidate).name in by_basename
+    ]
+
+
 def verify_zip(path: Path) -> dict[str, Any]:
     """Basic integrity plus any checksum shipped inside the zip."""
     result: dict[str, Any] = {"sha256": sha256_file(path), "checksum_ok": None, "notes": []}
@@ -989,22 +1006,42 @@ def verify_zip(path: Path) -> dict[str, Any]:
             checksums = [n for n in names if n.lower().endswith((".sha256", ".sha256sum", ".txt"))]
             for name in checksums:
                 text = archive.read(name).decode("utf-8", "replace")
-                match = re.search(r"\b([0-9a-fA-F]{64})\b", text)
-                if not match:
-                    continue
-                expected = match.group(1).lower()
-                targets = _checksum_targets(name, names)
-                if not targets:
-                    continue
-                for target in targets:
+                pairs = _named_checksum_pairs(text, names)
+                if not pairs:
+                    # A loose .txt is only a checksum file if it names the payload
+                    # (above) or is clearly named as one; a README with a hash in
+                    # it must not fail the install.
+                    lowered = name.lower()
+                    manifest_name = lowered.endswith((".sha256", ".sha256sum")) or any(
+                        word in Path(lowered).name for word in ("sha256", "checksum", "hash")
+                    )
+                    if not manifest_name:
+                        continue
+                    match = re.search(r"\b([0-9a-fA-F]{64})\b", text)
+                    if not match:
+                        continue
+                    targets = _checksum_targets(name, names)
+                    if not targets:
+                        continue
+                    pairs = [(match.group(1).lower(), target) for target in targets]
+
+                mismatched = []
+                matched = []
+                for expected, target in pairs:
                     actual = hashlib.sha256(archive.read(target)).hexdigest()
                     if actual == expected:
-                        result["checksum_ok"] = True
+                        matched.append(target)
+                    else:
+                        mismatched.append(target)
+                if mismatched:
+                    result["checksum_ok"] = False
+                    result["notes"].append(f"{name} does not match {', '.join(mismatched)}")
+                    return result
+                if matched:
+                    result["checksum_ok"] = True
+                    for target in matched:
                         result["notes"].append(f"{target} matches {name}")
-                        return result
-                result["checksum_ok"] = False
-                result["notes"].append(f"{name} does not match {', '.join(targets)}")
-                return result
+                    return result
     except zipfile.BadZipFile as exc:
         raise UpdaterError(f"not a valid zip: {exc}") from exc
     return result
@@ -1448,13 +1485,20 @@ def prune_installers() -> None:
         old.unlink(missing_ok=True)
 
 
-def save_zip_name(version: str, build: str | None, filename: str | None = None) -> Path:
-    """Prefer the server's filename; fall back to a predictable one."""
+_PLATFORM_ZIP_LABELS = {"windows": "Windows", "linux": "Linux", "macos": "macOS"}
+
+
+def save_zip_name(
+    version: str, build: str | None, filename: str | None = None, platform: str | None = None
+) -> Path:
+    """Prefer the server's filename; fall back to a predictable one for this platform."""
     if filename and filename.lower().endswith(".zip"):
         safe = re.sub(r"[^A-Za-z0-9._-]+", "-", filename)
         return INSTALLER_DIR / safe
     suffix = f"-build{build}" if build else ""
-    return INSTALLER_DIR / f"MorningDAW-{version}{suffix}-Windows.zip"
+    key = platform or PLATFORM_KEY
+    label = _PLATFORM_ZIP_LABELS.get(key, key.title())
+    return INSTALLER_DIR / f"MorningDAW-{version}{suffix}-{label}.zip"
 
 
 # --------------------------------------------------------------------------
@@ -1669,7 +1713,10 @@ def cmd_install(args: argparse.Namespace) -> int:
         raise UpdaterError("no zip to install; run `run` first or pass --zip")
     verify = verify_zip(zip_path)
     log.info("zip sha256 %s", verify["sha256"])
-    return install_zip(zip_path, state, force=args.force)
+    code = install_zip(zip_path, state, force=args.force)
+    record_outcome(state, code)
+    state.save()
+    return code
 
 
 
@@ -1720,7 +1767,10 @@ def cmd_rollback(args: argparse.Namespace) -> int:
         target = matches[0]
 
     print(f"Rolling back with {target.name}")
-    return install_zip(target, state, force=True)
+    code = install_zip(target, state, force=True)
+    record_outcome(state, code)
+    state.save()
+    return code
 
 
 def cmd_status(args: argparse.Namespace) -> int:

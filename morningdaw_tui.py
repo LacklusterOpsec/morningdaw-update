@@ -186,7 +186,10 @@ class UpdaterApp(App):
         target = zips[0]
         self.call_from_thread(self.write, f"[yellow]Rolling back with {target.name}[/yellow]")
         try:
-            engine.install_zip(target, engine.State.load(), force=True)
+            state = engine.State.load()
+            code = engine.install_zip(target, state, force=True)
+            engine.record_outcome(state, code)
+            state.save()
             self.call_from_thread(self.write, "[green]Rollback finished.[/green]")
         except Exception as exc:  # noqa: BLE001
             self.call_from_thread(self.write, f"[red]Rollback failed:[/red] {exc}")
